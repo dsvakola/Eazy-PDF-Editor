@@ -2,7 +2,7 @@ Eazy PDF Editor  -  Build Instructions (Windows 10/11)
 ======================================================
 Developed by: Prof. Dattaraj S. Vidyasagar & Prof. Yash D. Vidyasagar
 Publisher:    Vidyasagar Academy (https://www.vsa.edu.in)
-Repository:   https://github.com/dsvakola/Eazy-PDF-Creator
+Repository:   https://github.com/dsvakola/Eazy-PDF-Editor
 
 Requirements:
 - Node.js LTS (https://nodejs.org)

@@ -1495,7 +1495,7 @@ async function showAbout() {
     <div class="mbtns"><button id="ab-close" class="primary">Close</button></div></div>`);
   setTimeout(() => {
     $('#ab-link').onclick = () => vra.openExternal('https://www.vsa.edu.in');
-    $('#ab-privacy').onclick = () => vra.openExternal('https://github.com/dsvakola/Eazy-PDF-Creator/blob/main/PRIVACY-POLICY.md');
+    $('#ab-privacy').onclick = () => vra.openExternal('https://github.com/dsvakola/Eazy-PDF-Editor/blob/main/PRIVACY-POLICY.md');
     $('#ab-close').onclick = () => closeModal();
   }, 0);
 }

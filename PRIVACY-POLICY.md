@@ -4,7 +4,7 @@
 **Product:** Eazy PDF Editor  
 **Developers:** Prof. Dattaraj S. Vidyasagar & Prof. Yash D. Vidyasagar  
 **Publisher:** Vidyasagar Academy ([www.vsa.edu.in](https://www.vsa.edu.in))  
-**Repository:** [https://github.com/dsvakola/Eazy-PDF-Creator](https://github.com/dsvakola/Eazy-PDF-Creator)
+**Repository:** [https://github.com/dsvakola/Eazy-PDF-Editor](https://github.com/dsvakola/Eazy-PDF-Editor)
 
 ---
 
