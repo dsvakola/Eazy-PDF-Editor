@@ -1,7 +1,7 @@
-# Privacy Policy for Eazy PDF Creator
+# Privacy Policy for Eazy PDF Editor
 
-**Last Updated:** November 20, 2026  
-**Product:** Eazy PDF Creator  
+**Last Updated:** December 10, 2026  
+**Product:** Eazy PDF Editor  
 **Developers:** Prof. Dattaraj S. Vidyasagar & Prof. Yash D. Vidyasagar  
 **Publisher:** Vidyasagar Academy ([www.vsa.edu.in](https://www.vsa.edu.in))  
 **Repository:** [https://github.com/dsvakola/Eazy-PDF-Creator](https://github.com/dsvakola/Eazy-PDF-Creator)
@@ -9,10 +9,10 @@
 ---
 
 ## 1. Overview
-Vidyasagar Academy is committed to protecting your privacy. **Eazy PDF Creator** is designed from the ground up as a **100% offline, local-first utility**. We believe your documents, passwords, and private files belong strictly to you.
+Vidyasagar Academy is committed to protecting your privacy. **Eazy PDF Editor** is designed from the ground up as a **100% offline, local-first utility**. We believe your documents, passwords, and private files belong strictly to you.
 
 ## 2. No Data Collection or Transmission
-- **Zero Telemetry**: Eazy PDF Creator does not collect, record, or transmit any diagnostic, behavioral, or analytical data.
+- **Zero Telemetry**: Eazy PDF Editor does not collect, record, or transmit any diagnostic, behavioral, or analytical data.
 - **Zero Personal Information**: The application does not require account creation, registration, email addresses, or personal details to use.
 - **No Network Uploads**: None of your PDF documents, images, text files, annotations, or passwords ever leave your computer. All processing happens entirely within your local machine's memory and disk.
 
@@ -21,13 +21,13 @@ Vidyasagar Academy is committed to protecting your privacy. **Eazy PDF Creator**
 - The application only accesses files and directories that you explicitly choose through open/save dialogs or by dragging and dropping them into the application.
 
 ## 4. Third-Party Services
-Eazy PDF Creator does not integrate with any third-party analytics, advertising networks, tracking SDKs, or cloud storage providers.
+Eazy PDF Editor does not integrate with any third-party analytics, advertising networks, tracking SDKs, or cloud storage providers.
 
 ## 5. Offline Functionality
 The application functions completely offline without requiring an active internet connection.
 
 ## 6. Contact Information
-If you have questions or feedback regarding this Privacy Policy or Eazy PDF Creator, please contact:
+If you have questions or feedback regarding this Privacy Policy or Eazy PDF Editor, please contact:
 
 **Vidyasagar Academy**  
 Website: [https://www.vsa.edu.in](https://www.vsa.edu.in)  

@@ -1,10 +1,10 @@
-# Eazy PDF Creator
+# Eazy PDF Editor
 
 <p align="center">
-  <img src="assets/logo.png" width="128" height="128" alt="Eazy PDF Creator Logo">
+  <img src="assets/logo.png" width="128" height="128" alt="Eazy PDF Editor Logo">
 </p>
 
-**Eazy PDF Creator** is a fast, modern, and 100% lossless desktop PDF Creator, Viewer, and Editor developed by **Prof. Dattaraj S. Vidyasagar** and **Prof. Yash D. Vidyasagar** for **Vidyasagar Academy**.
+**Eazy PDF Editor** is a fast, modern, and 100% lossless desktop PDF Editor, Viewer, and Creator developed by **Prof. Dattaraj S. Vidyasagar** and **Prof. Yash D. Vidyasagar** for **Vidyasagar Academy**.
 
 ---
 
@@ -23,12 +23,12 @@
 - **Lock modifying**: Prevent content tampering or page edits.
 - Standard RC4-128 permissions encryption compatible with all PDF viewers.
 
-### 3. 📖 Professional Viewer & Editor
-- Multi-tab viewing, thumbnail sidebar, table of contents outline, notes panel.
-- Text search with match counter and live highlighting.
-- Highlighting (multiple colors), underlining, sticky notes.
-- Presentation / fullscreen mode (F5).
-- 3 built-in reading themes: Light, Dark, Sepia.
+### 3. 📖 Professional PDF Editor & Viewer
+- Multi-tab viewing, thumbnail sidebar, table of contents outline, notes & edits panel, and bottom status bar.
+- **Edit & Annotate**: Inline Text Boxes (font, size, bold, italic, color, whiteout-replace fill), Freehand Pen / Marker, Whiteout & Redact boxes, Shapes (Rectangle, Ellipse, Line, Arrow), Stamps, Image Insertion, Highlight (multi-color), Underline, Strikethrough, and Sticky Notes with full **Undo / Redo**.
+- **Fill & Sign**: Reusable local signatures (Draw, Type, or Upload Image) and interactive AcroForm PDF form filling.
+- **Page Organizer & Document Tools**: Reorder pages via drag-and-drop, rotate, duplicate, insert blank pages, merge/insert pages from other PDFs, extract/split pages, crop pages, add watermarks, add headers/footers/page numbers, edit metadata, and export pages as PNG/JPG images.
+- **Reading Modes**: Continuous scroll, single page, two-page facing spread, Auto-Scroll (`Ctrl+Shift+H`), Read Out Loud, Presentation mode (`F5`), and 3 built-in reading themes (Light, Dark, Sepia).
 
 ### 4. 🛡️ 100% Offline & Private
 - Completely offline local processing. Zero telemetry, zero analytics, zero network uploads.
@@ -60,5 +60,5 @@ pnpm start
 pnpm run dist
 ```
 Output executables will be generated in `release/`:
-- `Eazy PDF Creator Portable 1.2.0.exe`
-- `Eazy PDF Creator Setup 1.2.0.exe`
+- `Eazy PDF Editor Portable 2.1.0.exe`
+- `Eazy PDF Editor Setup 2.1.0.exe`

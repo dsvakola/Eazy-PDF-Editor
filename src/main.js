@@ -1,4 +1,4 @@
-// Eazy PDF Creator - main process
+// Eazy PDF Editor - main process
 // Free software under GPL. Copyright (C) 2026 Vidyasagar Academy.
 // Developed by Prof. Dattaraj S. Vidyasagar & Prof. Yash D. Vidyasagar.
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
@@ -14,6 +14,7 @@ const ICON = fs.existsSync(path.join(__dirname, '..', 'build', 'icon.ico'))
       : path.join(__dirname, '..', 'assets', 'logo.png'));
 let win = null;
 let pendingFiles = [];
+let allowAppClose = false;
 
 // ---------- tiny JSON store (settings, recent files, last pages, annotations) ----------
 const storeCache = {};
@@ -61,7 +62,7 @@ function createWindow() {
     width: b.width || 1150, height: b.height || 800,
     minWidth: 520, minHeight: 400,
     icon: ICON,
-    title: 'Eazy PDF Creator',
+    title: 'Eazy PDF Editor',
     backgroundColor: '#2b2f36',
     show: false,
     webPreferences: {
@@ -74,7 +75,12 @@ function createWindow() {
   if (b.maximized) win.maximize();
   win.once('ready-to-show', () => win.show());
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  win.on('close', () => {
+  win.on('close', (e) => {
+    if (!allowAppClose && win && !win.isDestroyed()) {
+      e.preventDefault();
+      win.webContents.send('request-app-close');
+      return;
+    }
     if (!win.isFullScreen()) {
       const bounds = win.getBounds();
       storeSet('window', { width: bounds.width, height: bounds.height, maximized: win.isMaximized() });
@@ -144,14 +150,48 @@ ipcMain.handle('file-info', async (_e, p) => {
 ipcMain.handle('store-get', (_e, name) => storeGet(name));
 ipcMain.on('store-set', (_e, name, data) => storeSet(name, data));
 
-ipcMain.handle('save-copy', async (_e, defaultName, bytes) => {
+ipcMain.handle('save-copy', async (_e, defaultName, bytes, dialogTitle) => {
   const r = await dialog.showSaveDialog(win, {
-    title: 'Save copy with annotations', defaultPath: defaultName,
+    title: dialogTitle || 'Save PDF', defaultPath: defaultName,
     filters: [{ name: 'PDF documents', extensions: ['pdf'] }],
   });
   if (r.canceled || !r.filePath) return null;
   await fs.promises.writeFile(r.filePath, Buffer.from(bytes));
   return r.filePath;
+});
+
+ipcMain.handle('save-file-direct', async (_e, targetPath, bytes) => {
+  if (!targetPath || !/\.pdf$/i.test(targetPath)) return null;
+  await fs.promises.writeFile(targetPath, Buffer.from(bytes));
+  return targetPath;
+});
+
+ipcMain.handle('open-image-dialog', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Select Image to Insert',
+    properties: ['openFile'],
+    filters: [
+      { name: 'Images (*.png, *.jpg, *.webp, *.bmp, *.gif, *.svg)', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'svg'] },
+      { name: 'All files', extensions: ['*'] },
+    ],
+  });
+  return r.canceled ? [] : r.filePaths;
+});
+
+ipcMain.handle('pick-folder', async (_e, title) => {
+  const r = await dialog.showOpenDialog(win, {
+    title: title || 'Select Output Folder',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
+});
+
+ipcMain.handle('write-file-in-dir', async (_e, dirPath, fileName, bytes) => {
+  if (!dirPath || !fileName) throw new Error('Invalid output path');
+  const safeName = path.basename(fileName);
+  const fullPath = path.join(dirPath, safeName);
+  await fs.promises.writeFile(fullPath, Buffer.from(bytes));
+  return fullPath;
 });
 
 ipcMain.handle('print', () => new Promise((resolve) => {
@@ -160,7 +200,15 @@ ipcMain.handle('print', () => new Promise((resolve) => {
 
 ipcMain.on('set-fullscreen', (_e, on) => { if (win) win.setFullScreen(!!on); });
 ipcMain.on('set-title', (_e, t) => { if (win) win.setTitle(t); });
-ipcMain.on('close-app', () => app.quit());
+ipcMain.on('close-app', () => {
+  if (win && !win.isDestroyed()) win.webContents.send('request-app-close');
+  else app.quit();
+});
+ipcMain.on('confirm-app-close', () => {
+  allowAppClose = true;
+  if (win && !win.isDestroyed()) win.close();
+  else app.quit();
+});
 ipcMain.on('show-in-folder', (_e, p) => shell.showItemInFolder(p));
 ipcMain.on('open-default-apps', () => shell.openExternal('ms-settings:defaultapps'));
 ipcMain.on('open-external', (_e, url) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); });

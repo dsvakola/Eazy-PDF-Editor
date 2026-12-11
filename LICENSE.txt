@@ -1,4 +1,4 @@
-Eazy PDF Creator
+Eazy PDF Editor
 Copyright (C) 2026 Vidyasagar Academy
 Developed by: Prof. Dattaraj S. Vidyasagar & Prof. Yash D. Vidyasagar
 Website: https://www.vsa.edu.in

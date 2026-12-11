@@ -1,8 +1,8 @@
 {
-  "name": "eazy-pdf-creator",
-  "productName": "Eazy PDF Creator",
-  "version": "1.4.0",
-  "description": "Eazy PDF Creator - Professional PDF Viewer, Editor & Lossless Creator by Vidyasagar Academy",
+  "name": "eazy-pdf-editor",
+  "productName": "Eazy PDF Editor",
+  "version": "2.1.0",
+  "description": "Eazy PDF Editor - Professional PDF Editor, Viewer & Lossless Creator by Vidyasagar Academy",
   "author": "Prof. Dattaraj S. Vidyasagar and Prof. Yash D. Vidyasagar (Vidyasagar Academy)",
   "license": "GPL-3.0-or-later",
   "packageManager": "pnpm@12.21.0",
@@ -18,11 +18,11 @@
   "devDependencies": {
     "electron": "33.4.11",
     "electron-builder": "^26.0.0",
-    "pdfjs-dist": "3.11.174"
+    "pdfjs-dist": "4.10.38"
   },
   "build": {
-    "appId": "in.edu.vsa.eazypdfcreator",
-    "productName": "Eazy PDF Creator",
+    "appId": "in.edu.vsa.eazypdfeditor",
+    "productName": "Eazy PDF Editor",
     "copyright": "Copyright © 2026 Vidyasagar Academy. Developed by Prof. Dattaraj S. Vidyasagar and Prof. Yash D. Vidyasagar. Free software under GPL.",
     "directories": {
       "output": "release",
@@ -57,7 +57,7 @@
           "name": "PDF Document",
           "description": "PDF Document",
           "icon": "build/icon.ico",
-          "role": "Viewer"
+          "role": "Editor"
         }
       ]
     },
@@ -71,13 +71,13 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Eazy PDF Creator",
+      "shortcutName": "Eazy PDF Editor",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico"
     },
     "appx": {
-      "applicationId": "VidyasagarAcademy.EazyPDFCreator",
-      "identityName": "VidyasagarAcademy.EazyPDFCreator",
+      "applicationId": "VidyasagarAcademy.EazyPDFEditor",
+      "identityName": "VidyasagarAcademy.EazyPDFEditor",
       "publisher": "CN=E5EAB892-17BA-4AC0-A205-3AE9F2BA13DD",
       "publisherDisplayName": "Vidyasagar Academy"
     },

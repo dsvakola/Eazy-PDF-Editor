@@ -1,5 +1,5 @@
 'use strict';
-// Eazy PDF Creator - page rendering, layout, zoom, navigation. Copyright (C) 2026 Vidyasagar Academy - GPL
+// Eazy PDF Editor - page rendering, layout, zoom, navigation. Copyright (C) 2026 Vidyasagar Academy - GPL
 
 const PAGE_GAP = 12;      // must match .page margin-bottom in style.css
 const PAD_V = 12, PAD_H = 24;
@@ -28,10 +28,42 @@ function buildTabView(tab) {
   sc.addEventListener('wheel', (e) => onWheel(tab, e), { passive: false });
   sc.addEventListener('mouseup', (e) => onViewerMouseUp(tab, e));
   sc.addEventListener('click', (e) => onViewerClick(tab, e));
-  sc.addEventListener('mousedown', (e) => { if (!e.target.closest('#selpop')) hideSelPop(); });
+  sc.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('.annot-overlay, .note')) return;
+    const pageEl = e.target.closest('.page');
+    if (!pageEl || !state.clipboardAnnot) return;
+    const rec = tab.recs[+pageEl.dataset.page - 1];
+    if (!rec || !rec.viewport) return;
+    e.preventDefault();
+    const b = pageEl.getBoundingClientRect();
+    if (typeof showPageContextMenu === 'function') {
+      showPageContextMenu(e.clientX, e.clientY, tab, rec, e.clientX - b.left, e.clientY - b.top);
+    }
+  });
+  sc.addEventListener('mousedown', (e) => {
+    if (!e.target.closest('#selpop')) hideSelPop();
+    if (state.tool === 'hand' && e.button === 0 && !e.target.closest('.annot-overlay, .pdf-added-text, .pdf-whiteout-block, .note')) {
+      tab._pan = { x: e.clientX, y: e.clientY, sl: sc.scrollLeft, st: sc.scrollTop };
+      sc.classList.add('panning');
+      e.preventDefault();
+    }
+  });
+  sc.addEventListener('mousemove', (e) => {
+    if (!tab._pan) return;
+    sc.scrollLeft = tab._pan.sl - (e.clientX - tab._pan.x);
+    sc.scrollTop = tab._pan.st - (e.clientY - tab._pan.y);
+  });
+  const endPan = () => { if (tab._pan) { tab._pan = null; sc.classList.remove('panning'); } };
+  sc.addEventListener('mouseup', endPan);
+  sc.addEventListener('mouseleave', endPan);
 
-  // Real page sizes: first page now, the rest in the background
-  tab.pdf.getPage(1).then(p => { applyPageSize(tab, tab.recs[0], p); if (tab === state.active) relayout(tab, { keepAnchor: true }); });
+  // Real page sizes + saved sticky notes: first page now, the rest in the background
+  tab.pdf.getPage(1).then(async (p) => {
+    if (!tab.scroller || !tab.scroller.isConnected) return;
+    applyPageSize(tab, tab.recs[0], p);
+    if (typeof importPdfNotesForPage === 'function') await importPdfNotesForPage(tab, 1, p);
+    if (tab === state.active && tab.scroller && tab.scroller.isConnected) { relayout(tab, { keepAnchor: true }); renderNotesPanel(); }
+  }).catch(() => {});
   loadAllPageSizes(tab);
 }
 
@@ -42,12 +74,23 @@ function applyPageSize(tab, rec, page) {
 
 async function loadAllPageSizes(tab) {
   if (tab.numPages > 600) return;               // very long documents: sizes are learned while scrolling
+  let addedNotes = false;
   for (let i = 2; i <= tab.numPages; i++) {
-    if (!tab.scroller.isConnected) return;
-    try { const p = await tab.pdf.getPage(i); applyPageSize(tab, tab.recs[i - 1], p); } catch (e) { return; }
+    if (!tab.scroller || !tab.scroller.isConnected) return;
+    try {
+      const p = await tab.pdf.getPage(i);
+      applyPageSize(tab, tab.recs[i - 1], p);
+      if (typeof importPdfNotesForPage === 'function') {
+        const found = await importPdfNotesForPage(tab, i, p);
+        if (found) addedNotes = true;
+      }
+    } catch (e) { return; }
     if (i % 40 === 0) await sleep(0);
   }
-  if (tab === state.active) relayout(tab, { keepAnchor: true });
+  if (tab === state.active) {
+    relayout(tab, { keepAnchor: true });
+    if (addedNotes) renderNotesPanel();
+  }
 }
 
 // ---------- geometry ----------
@@ -63,25 +106,26 @@ function computeScale(tab) {
   const availW = Math.max(100, sc.clientWidth - pad - 2);
   const availH = Math.max(100, sc.clientHeight - padV - 2);
   if (tab.zoomMode === 'fit-width') {
-    // continuous view: fit the widest page so nothing is cut off sideways
     const list = tab.viewMode === 'single' ? [tab.recs[tab.page - 1]] : tab.recs;
     let maxW = 1; for (const r of list) maxW = Math.max(maxW, pageDims(tab, r).w);
+    if (tab.viewMode === 'facing' && tab.numPages > 1) return Math.max(0.1, (availW - 14) / (maxW * 2));
     return availW / maxW;
   }
   const d = pageDims(tab, tab.recs[tab.page - 1]);
+  if (tab.viewMode === 'facing' && tab.numPages > 1) return Math.min((availW - 14) / (d.w * 2), availH / d.h);
   return Math.min(availW / d.w, availH / d.h); // fit-page
 }
 
 // (Re)compute sizes of all page boxes and schedule rendering
 function relayout(tab, opts = {}) {
-  if (!tab || tab !== state.active) return;
+  if (!tab || tab !== state.active || !tab.scroller) return;
   const sc = tab.scroller;
   let anchor = null;
-  if (!opts.initial && tab.laidOut && tab.tops.length && tab.viewMode === 'continuous') {
+  if (!opts.initial && tab.laidOut && tab.tops.length && tab.viewMode !== 'single') {
     const mid = sc.scrollTop + sc.clientHeight / 2;
     const i = findPageAt(tab, mid);
     const r = tab.recs[i];
-    anchor = { i, frac: (mid - tab.tops[i]) / Math.max(1, r.hpx || 1) };
+    if (r) anchor = { i, frac: (mid - tab.tops[i]) / Math.max(1, r.hpx || 1) };
   }
   const prevPageForSingle = tab.page;
   tab.scale = computeScale(tab);
@@ -91,10 +135,11 @@ function relayout(tab, opts = {}) {
     rec.wpx = d.w * s; rec.hpx = d.h * s;
     rec.div.style.width = rec.wpx + 'px'; rec.div.style.height = rec.hpx + 'px';
   }
+  tab.pagesEl.classList.toggle('facing', tab.viewMode === 'facing');
   // which pages are in the DOM
   if (tab.viewMode === 'single') {
     const rec = tab.recs[tab.page - 1];
-    tab.pagesEl.replaceChildren(rec.div);
+    if (rec) tab.pagesEl.replaceChildren(rec.div);
   } else if (tab.pagesEl.childElementCount !== tab.numPages) {
     tab.pagesEl.replaceChildren(...tab.recs.map(r => r.div));
   }
@@ -106,17 +151,18 @@ function relayout(tab, opts = {}) {
   tab.laidOut = true;
 
   if (opts.initial) {
-    if (tab.viewMode === 'continuous') sc.scrollTop = tab.savedScroll || (tab.recs[tab.page - 1] ? tab.tops[tab.page - 1] - PAD_V : 0);
+    if (tab.viewMode !== 'single') sc.scrollTop = tab.savedScroll || (tab.recs[tab.page - 1] ? tab.tops[tab.page - 1] - PAD_V : 0);
     else sc.scrollTop = 0;
-  } else if (anchor && tab.viewMode === 'continuous') {
+  } else if (anchor && tab.viewMode !== 'single') {
     const r = tab.recs[anchor.i];
     sc.scrollTop = tab.tops[anchor.i] + anchor.frac * r.hpx - sc.clientHeight / 2;
   }
-  tab.page = prevPageForSingle;
+  tab.page = clamp(prevPageForSingle, 1, tab.numPages);
   updateZoomUI(tab);
   scheduleRender(tab);
-  if (tab.viewMode === 'continuous') updateCurrentPage(tab);
+  if (tab.viewMode !== 'single') updateCurrentPage(tab);
   updateToolbar();
+  if (typeof updateStatusBar === 'function') updateStatusBar();
 }
 
 function findPageAt(tab, y) {
@@ -128,7 +174,9 @@ function findPageAt(tab, y) {
 function visiblePages(tab) {
   if (tab.viewMode === 'single') return [tab.page - 1];
   const sc = tab.scroller, H = sc.clientHeight;
-  const from = findPageAt(tab, Math.max(0, sc.scrollTop - H * 0.6));
+  let from = findPageAt(tab, Math.max(0, sc.scrollTop - H * 0.6));
+  // In facing mode, ensure the left sibling in the same row is included
+  if (tab.viewMode === 'facing' && from > 0 && tab.tops[from - 1] === tab.tops[from]) from--;
   const out = [];
   for (let i = from; i < tab.numPages; i++) {
     if (tab.tops[i] > sc.scrollTop + H * 1.6) break;
@@ -144,7 +192,7 @@ function scheduleRender(tab) {
   const vis = visiblePages(tab);
   const visSet = new Set(vis);
   // free pages that are far away
-  if (tab.viewMode === 'continuous') {
+  if (tab.viewMode !== 'single') {
     const cur = tab.page - 1;
     for (const rec of tab.recs) if (rec.key && !visSet.has(rec.num - 1) && Math.abs(rec.num - 1 - cur) > 6) releasePage(tab, rec);
   }
@@ -154,6 +202,7 @@ function scheduleRender(tab) {
 }
 
 function queueRender(tab, rec) {
+  if (!rec) return;
   const key = tab.scale.toFixed(4) + '|' + tab.rotation;
   if (rec.key === key || rec.rendering) return;
   if (!renderQueue.some(q => q.rec === rec)) renderQueue.push({ tab, rec });
@@ -163,7 +212,7 @@ function queueRender(tab, rec) {
 function pumpRenderQueue() {
   while (activeRenders < 2 && renderQueue.length) {
     const { tab, rec } = renderQueue.shift();
-    if (!tab.scroller.isConnected || tab !== state.active) continue;
+    if (!tab.scroller || !tab.scroller.isConnected || tab !== state.active) continue;
     activeRenders++;
     renderPage(tab, rec).catch(() => {}).finally(() => { activeRenders--; pumpRenderQueue(); });
   }
@@ -205,14 +254,15 @@ async function renderPage(tab, rec) {
 
     rec.canvas = canvas; rec.textDiv = textDiv; rec.annotDiv = annotDiv; rec.noteDiv = noteDiv; rec.viewport = viewport;
     rec.key = key;
+    if (typeof importPdfNotesForPage === 'function') await importPdfNotesForPage(tab, rec.num, page);
+    if (myToken !== rec.token) return;
     drawAnnotations(tab, rec);
     applySearchMarks(tab, rec);
     if (rec.onRendered) { const f = rec.onRendered; rec.onRendered = null; f(); }
   } catch (e) {
-    if (!(e && e.name === 'RenderingCancelledException')) console.error('render error page', rec.num, e);
+    if (!(e && (e.name === 'RenderingCancelledException' || /Transport destroyed/i.test(e.message || '')))) console.error('render error page', rec.num, e);
   } finally {
-    if (myToken === rec.token) rec.rendering = false;
-    else rec.rendering = false;
+    rec.rendering = false;
   }
 }
 
@@ -240,9 +290,10 @@ function ensureRendered(tab, rec) {
 
 // ---------- scrolling / current page ----------
 function onScroll(tab) {
-  if (tab.viewMode === 'continuous') updateCurrentPage(tab);
+  if (tab.viewMode !== 'single') updateCurrentPage(tab);
   scheduleRender(tab);
   hideSelPop();
+  if (typeof hideNoteBalloon === 'function') hideNoteBalloon();
 }
 
 function updateCurrentPage(tab) {
@@ -259,6 +310,7 @@ function onPageChanged(tab) {
   if (state.settings.rememberLast) { state.lastPages[tab.key] = tab.page; saveLastPages(); }
   highlightThumb(tab);
   updateToolbar();
+  if (typeof updateStatusBar === 'function') updateStatusBar();
 }
 
 function goToPage(tab, n, opts = {}) {
@@ -335,7 +387,7 @@ function setViewMode(tab, mode, persist = true) {
   if (persist) { state.settings.viewMode = mode; saveSettings(); }
   tab.page = cur;
   relayout(tab, { initial: true });
-  if (mode === 'continuous') tab.scroller.scrollTop = tab.tops[cur - 1] - PAD_V;
+  if (mode !== 'single') tab.scroller.scrollTop = tab.tops[cur - 1] - PAD_V;
   updateToolbar();
 }
 

@@ -1,5 +1,5 @@
 @echo off
-title Build Eazy PDF Creator
+title Build Eazy PDF Editor
 echo Step 1: checking pnpm...
 where pnpm >nul 2>&1
 if errorlevel 1 (
@@ -15,8 +15,8 @@ call pnpm run dist
 if errorlevel 1 goto fail
 echo.
 echo DONE. Your executables are in the "release" folder:
-echo   1) Portable (no install): Eazy PDF Creator Portable 1.2.0.exe
-echo   2) Setup Installer:       Eazy PDF Creator Setup 1.2.0.exe
+echo   1) Portable (no install): Eazy PDF Editor Portable 2.1.0.exe
+echo   2) Setup Installer:       Eazy PDF Editor Setup 2.1.0.exe
 explorer release
 pause
 exit /b 0

@@ -12,7 +12,7 @@ const JSZip = require('jszip');
 const mdParser = new MarkdownIt({ html: true, linkify: true, typographer: true });
 
 /**
- * Universal Converter Engine for Eazy PDF Creator
+ * Universal Converter Engine for Eazy PDF Editor
  * Supports:
  * - Word (.docx, .doc, .rtf, .dotx)
  * - Excel (.xlsx, .xls, .csv, .tsv)
@@ -393,7 +393,7 @@ async function renderHtmlToPdf(htmlBody, title = 'Document', { isLandscape = fal
 </style>
 </head>
 <body>
-  <div class="doc-watermark">Created with Eazy PDF Creator — Vidyasagar Academy</div>
+  <div class="doc-watermark">Created with Eazy PDF Editor — Vidyasagar Academy</div>
   ${htmlBody}
 </body>
 </html>`;

@@ -1,13 +1,17 @@
 'use strict';
-// Eazy PDF Creator - toolbar wiring, keyboard, drag & drop, start-up. Copyright (C) 2026 Vidyasagar Academy - GPL
+// Eazy PDF Editor - toolbar wiring, keyboard, drag & drop, start-up. Copyright (C) 2026 Vidyasagar Academy - GPL
 
 // ---------- toolbar icons ----------
 const BTN_ICONS = {
   'btn-pane': 'pane', 'btn-open': 'open', 'btn-recent': 'recent', 'btn-prev': 'up', 'btn-next': 'down',
   'btn-zoomout': 'minus', 'btn-zoomin': 'plus', 'btn-rotate': 'rotate', 'btn-viewmode': 'continuous',
-  'btn-search': 'search', 'btn-text': 'text', 'btn-draw': 'draw', 'btn-whiteout': 'whiteout',
-  'btn-hl': 'hl', 'btn-ul': 'ul', 'btn-note': 'note', 'btn-theme': 'theme',
-  'btn-present': 'present', 'btn-print': 'print', 'btn-save': 'save', 'btn-protect': 'protect', 'btn-settings': 'settings', 'btn-about': 'about',
+  'btn-search': 'search', 'btn-hand': 'hand', 'btn-undo': 'undo', 'btn-redo': 'redo',
+  'btn-text': 'text', 'btn-draw': 'draw', 'btn-whiteout': 'whiteout', 'btn-shape': 'shape',
+  'btn-sign': 'sign', 'btn-image': 'image', 'btn-stamp': 'stamp',
+  'btn-hl': 'hl', 'btn-ul': 'ul', 'btn-strike': 'strike', 'btn-note': 'note',
+  'btn-organize': 'organize', 'btn-forms': 'forms',
+  'btn-theme': 'theme', 'btn-present': 'present', 'btn-print': 'print', 'btn-save': 'save',
+  'btn-protect': 'protect', 'btn-settings': 'settings', 'btn-about': 'about',
   'search-prev': 'up', 'search-next': 'down', 'search-close': 'close',
 };
 for (const [id, name] of Object.entries(BTN_ICONS)) {
@@ -17,9 +21,14 @@ for (const [id, name] of Object.entries(BTN_ICONS)) {
 
 function updateToolbar() {
   const t = state.active, has = !!t;
-  ['btn-prev', 'btn-next', 'btn-zoomout', 'btn-zoomin', 'btn-rotate', 'btn-viewmode', 'btn-search', 'btn-text', 'btn-draw', 'btn-whiteout', 'btn-hl', 'btn-ul', 'btn-note', 'btn-present', 'btn-print', 'btn-save', 'btn-protect']
-    .forEach(id => { const el = $('#' + id); if (el) el.disabled = !has; });
+  [
+    'btn-prev', 'btn-next', 'btn-zoomout', 'btn-zoomin', 'btn-rotate', 'btn-viewmode', 'btn-search',
+    'btn-hand', 'btn-text', 'btn-draw', 'btn-whiteout', 'btn-shape', 'btn-sign', 'btn-image', 'btn-stamp',
+    'btn-hl', 'btn-ul', 'btn-strike', 'btn-note', 'btn-organize', 'btn-forms',
+    'btn-present', 'btn-print', 'btn-save', 'btn-protect',
+  ].forEach(id => { const el = $('#' + id); if (el) el.disabled = !has; });
   $('#page-input').disabled = !has; $('#zoom-select').disabled = !has;
+  if (typeof updateUndoRedoButtons === 'function') updateUndoRedoButtons();
   if (!has) { $('#page-input').value = ''; $('#page-total').textContent = '/ 0'; return; }
   const inp = $('#page-input');
   if (document.activeElement !== inp) inp.value = t.page;
@@ -27,8 +36,16 @@ function updateToolbar() {
   $('#btn-prev').disabled = t.page <= 1;
   $('#btn-next').disabled = t.page >= t.numPages;
   const vm = $('#btn-viewmode');
-  vm.innerHTML = icon(t.viewMode === 'continuous' ? 'continuous' : 'single');
-  vm.title = t.viewMode === 'continuous' ? 'Continuous view (click for single page)' : 'Single page view (click for continuous)';
+  if (t.viewMode === 'continuous') {
+    vm.innerHTML = icon('continuous');
+    vm.title = 'Continuous view (click for single page)';
+  } else if (t.viewMode === 'single') {
+    vm.innerHTML = icon('single');
+    vm.title = 'Single page view (click for two-page facing)';
+  } else {
+    vm.innerHTML = icon('facing');
+    vm.title = 'Two-page facing view (click for continuous)';
+  }
 }
 
 // ---------- button actions ----------
@@ -46,18 +63,43 @@ $('#btn-next').onclick = withTab(nextPage);
 $('#btn-zoomin').onclick = withTab(t => zoomStep(t, 1));
 $('#btn-zoomout').onclick = withTab(t => zoomStep(t, -1));
 $('#btn-rotate').onclick = withTab(t => rotate(t, 90));
-$('#btn-viewmode').onclick = withTab(t => setViewMode(t, t.viewMode === 'continuous' ? 'single' : 'continuous'));
+$('#btn-viewmode').onclick = withTab(t => {
+  const order = ['continuous', 'single', 'facing'];
+  const next = order[(order.indexOf(t.viewMode) + 1) % order.length];
+  setViewMode(t, next);
+});
 $('#btn-search').onclick = () => { const t = state.active; if (!t) return; if (t.search && t.search.open) closeSearch(); else openSearch(); };
-$('#btn-text').onclick = () => setTextMode(!state.textMode);
-$('#btn-draw').onclick = () => setDrawMode(!state.drawMode);
-$('#btn-whiteout').onclick = () => setWhiteoutMode(!state.whiteoutMode);
+
+$('#btn-hand').onclick = () => setEditorTool(state.tool === 'hand' ? 'select' : 'hand');
+$('#btn-undo').onclick = () => undoEdit();
+$('#btn-redo').onclick = () => redoEdit();
+$('#btn-text').onclick = () => setEditorTool(state.tool === 'text' ? 'select' : 'text');
+$('#btn-draw').onclick = () => setEditorTool(state.tool === 'draw' ? 'select' : 'draw');
+$('#btn-whiteout').onclick = () => setEditorTool((state.tool === 'whiteout' || state.tool === 'redact') ? 'select' : 'whiteout_toggle');
+$('#btn-shape').onclick = (e) => {
+  const isShape = ['rect', 'ellipse', 'line', 'arrow'].includes(state.tool);
+  if (isShape) { setEditorTool('select'); return; }
+  showMenu(e.currentTarget, [
+    { label: '▭ Rectangle', action: () => { state.editorOpts.shapeKind = 'rect'; setEditorTool('rect'); } },
+    { label: '◯ Ellipse / Circle', action: () => { state.editorOpts.shapeKind = 'ellipse'; setEditorTool('ellipse'); } },
+    { label: '╱ Line', action: () => { state.editorOpts.shapeKind = 'line'; setEditorTool('line'); } },
+    { label: '↗ Arrow', action: () => { state.editorOpts.shapeKind = 'arrow'; setEditorTool('arrow'); } },
+  ]);
+};
+$('#btn-sign').onclick = () => showSignatureModal();
+$('#btn-image').onclick = () => insertImageTool();
+$('#btn-stamp').onclick = () => showStampPicker();
 $('#btn-hl').onclick = () => addMarkup('highlight', '#ffe14d');
 $('#btn-ul').onclick = () => addMarkup('underline', '#d62828');
-$('#btn-note').onclick = () => setNoteMode(!state.noteMode);
+$('#btn-strike').onclick = () => addMarkup('strike', '#d62828');
+$('#btn-note').onclick = () => setEditorTool(state.tool === 'note' ? 'select' : 'note');
+$('#btn-organize').onclick = withTab(showPageOrganizer);
+$('#btn-forms').onclick = withTab(showFormFillerModal);
+
 $('#btn-theme').onclick = cycleTheme;
 $('#btn-present').onclick = enterPresentation;
 $('#btn-print').onclick = printDocument;
-$('#btn-save').onclick = saveAnnotatedCopy;
+$('#btn-save').onclick = saveDocument;
 $('#btn-protect').onclick = showProtect;
 $('#btn-settings').onclick = showSettings;
 $('#btn-about').onclick = showAbout;
@@ -87,7 +129,9 @@ $$('#side-tabs button').forEach(b => b.onclick = () => { state.settings.sideTab 
 // selection popup
 $$('#selpop .sw').forEach(b => b.onclick = () => addMarkup('highlight', b.dataset.color));
 $('#selpop-ul').onclick = () => addMarkup('underline', '#d62828');
+$('#selpop-strike').onclick = () => addMarkup('strike', '#d62828');
 $('#selpop-note').onclick = addNoteFromSelection;
+$('#selpop-redact').onclick = () => addMarkup('redact', '#000000');
 $('#selpop').addEventListener('mousedown', (e) => e.preventDefault());
 
 // search bar
@@ -119,14 +163,22 @@ function scrollPage(tab, dir, amount) {
 }
 
 function handleEscape(e) {
+  if (modalOpen()) return;
   e.preventDefault();
-  if (modalOpen()) { closeModal(null); return; }
   if (!$('#menu').hidden) { hideMenu(); return; }
+  if ($('#ctx-menu') && !$('#ctx-menu').hidden) { if (typeof hideContextMenu === 'function') hideContextMenu(); return; }
+  if ($('#note-balloon') && !$('#note-balloon').hidden) { if (typeof hideNoteBalloon === 'function') hideNoteBalloon(); }
   if (!$('#selpop').hidden) { hideSelPop(); window.getSelection().removeAllRanges(); return; }
+  if (state.autoScroll.active) { stopAutoScroll(); return; }
+  if ('speechSynthesis' in window && window.speechSynthesis.speaking) { stopReadOutLoud(); return; }
   if (state.presentation) { exitPresentation(); return; }
   const t = state.active;
   if (t && t.search && t.search.open) { closeSearch(); return; }
-  if (state.noteMode || state.textMode || state.drawMode || state.whiteoutMode) { clearEditModes(); return; }
+  if (state.tool !== 'select' || state.selectedAnnot) {
+    state.selectedAnnot = null;
+    setEditorTool('select', true);
+    return;
+  }
   const a = document.activeElement;
   if (a && a.matches && a.matches('input, textarea, select')) { a.blur(); return; }
   if (state.settings.escClose) vra.closeApp();
@@ -146,8 +198,16 @@ document.addEventListener('keydown', (e) => {
     else if (k === 'f') { e.preventDefault(); openSearch(); }
     else if (k === 'g') { e.preventDefault(); if (tab) $('#page-input').focus(); }
     else if (k === 'p') { e.preventDefault(); printDocument(); }
+    else if (k === 'd') { e.preventDefault(); if (tab) showPropertiesModal(tab); }
+    else if (k === 'z' && !e.shiftKey && !inField) { e.preventDefault(); undoEdit(); }
+    else if ((k === 'y' || (k === 'z' && e.shiftKey)) && !inField) { e.preventDefault(); redoEdit(); }
+    else if (k === 'x' && !inField && state.selectedAnnot) { e.preventDefault(); cutSelectedAnnot(); }
+    else if (k === 'c' && !inField && !window.getSelection()?.toString() && state.selectedAnnot) { e.preventDefault(); copySelectedAnnot(); }
+    else if (k === 'v' && !inField && state.clipboardAnnot && tab) { e.preventDefault(); pasteClipboardAnnot(tab); }
     else if (k === 's' && e.shiftKey) { e.preventDefault(); showProtect(); }
-    else if (k === 's') { e.preventDefault(); saveAnnotatedCopy(); }
+    else if (k === 'a' && e.shiftKey) { e.preventDefault(); saveDocumentAs(false); }
+    else if (k === 'h' && e.shiftKey) { e.preventDefault(); toggleAutoScroll(); }
+    else if (k === 's') { e.preventDefault(); saveDocument(); }
     else if (k === 'l') { e.preventDefault(); enterPresentation(); }
     else if (k === '=' || k === '+') { e.preventDefault(); if (tab) zoomStep(tab, 1); }
     else if (k === '-' || k === '_') { e.preventDefault(); if (tab) zoomStep(tab, -1); }
@@ -169,6 +229,17 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'F12') { e.preventDefault(); togglePane(); return; }
   if (inField || !tab) return;
 
+  if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedAnnot) {
+    e.preventDefault();
+    deleteSelectedAnnot();
+    return;
+  }
+
+  if (state.autoScroll.active) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); state.autoScroll.speed = clamp(state.autoScroll.speed + 1, 1, 6); updateStatusBar(); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); state.autoScroll.speed = clamp(state.autoScroll.speed - 1, 1, 6); updateStatusBar(); return; }
+  }
+
   const H = tab.scroller.clientHeight;
   switch (e.key) {
     case 'ArrowRight': e.preventDefault(); nextPage(tab); break;
@@ -182,6 +253,11 @@ document.addEventListener('keydown', (e) => {
     case 'End': e.preventDefault(); goToPage(tab, tab.numPages); break;
     case 'r': rotate(tab, 90); break;
     case 'R': rotate(tab, -90); break;
+    case 'v': case 'V': setEditorTool('select'); break;
+    case 'h': case 'H': setEditorTool(state.tool === 'hand' ? 'select' : 'hand'); break;
+    case 't': case 'T': setEditorTool(state.tool === 'text' ? 'select' : 'text'); break;
+    case 'p': case 'P': setEditorTool(state.tool === 'draw' ? 'select' : 'draw'); break;
+    case 'w': case 'W': setEditorTool((state.tool === 'whiteout' || state.tool === 'redact') ? 'select' : 'whiteout_toggle'); break;
     default: break;
   }
 });
@@ -206,7 +282,6 @@ document.addEventListener('drop', (e) => {
   if (pdfPaths.length) {
     openFiles(pdfPaths);
   } else {
-    // If user drops Word, Excel, PowerPoint, Text, Markdown or Images onto the Viewer:
     setAppMode('converter');
     addFilesToConverter(allPaths);
   }
@@ -214,18 +289,22 @@ document.addEventListener('drop', (e) => {
 
 // ---------- start-up ----------
 (async function init() {
-  const [settings, recent, lp, annots] = await Promise.all([
-    vra.storeGet('settings'), vra.storeGet('recent'), vra.storeGet('lastpages'), vra.storeGet('annots'),
+  const [settings, recent, lp, annots, sigs] = await Promise.all([
+    vra.storeGet('settings'), vra.storeGet('recent'), vra.storeGet('lastpages'), vra.storeGet('annots'), vra.storeGet('signatures'),
   ]);
   state.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   state.recent = (recent && recent.list) || [];
   state.lastPages = lp || {};
   state.annots = annots || {};
+  state.signatures = (sigs && sigs.list) || [];
   applyTheme(); renderSidebar(); renderRecent(); updateToolbar();
   initConverter();
   initMenuBar();
+  initEditBar();
   setupDrawingHandlers();
+  updateStatusBar();
   vra.onOpenFiles((files) => openFiles(files));
+  if (vra.onRequestAppClose) vra.onRequestAppClose(() => handleAppCloseRequest());
   const files = await vra.initialFiles();
   if (files.length) openFiles(files);
 })();

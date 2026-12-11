@@ -1,5 +1,5 @@
 'use strict';
-// Eazy PDF Creator — 100% Lossless PDF Creation, Merging & Protection Engine
+// Eazy PDF Editor — 100% Lossless PDF Creation, Merging & Protection Engine
 // Copyright (C) 2026 Vidyasagar Academy — GPL-3.0-or-later
 
 const converterState = {
@@ -678,6 +678,17 @@ async function runConversion() {
       outDoc.catalog.set(PDFLib.PDFName.of('PageLayout'), PDFLib.PDFName.of('OneColumn'));
     }
 
+    // Choose default filename based on first file or custom input
+    const customName = $('#conv-output-name')?.value.trim();
+    let defaultFilename;
+    if (customName) {
+      defaultFilename = customName.endsWith('.pdf') ? customName : customName + '.pdf';
+    } else if (files.length === 1) {
+      defaultFilename = files[0].name.replace(/\.[^/.]+$/, '') + '.pdf';
+    } else {
+      defaultFilename = 'Converted Document.pdf';
+    }
+
     // ── Apply Header & Footer if configured ────────────────
     const hfHeadLeft = $('#conv-hf-head-left')?.value.trim() || '';
     const hfHeadCenter = $('#conv-hf-head-center')?.value.trim() || '';
@@ -734,9 +745,9 @@ async function runConversion() {
     }
 
     if (stripUnused) {
-      outDoc.setTitle(customName || 'Converted Document');
-      outDoc.setProducer('Eazy PDF Creator (Vidyasagar Academy)');
-      outDoc.setCreator('Eazy PDF Creator');
+      outDoc.setTitle(customName || defaultFilename.replace(/\.pdf$/i, '') || 'Converted Document');
+      outDoc.setProducer('Eazy PDF Editor (Vidyasagar Academy)');
+      outDoc.setCreator('Eazy PDF Editor');
     }
 
     setProgress(85, 'Finalizing document structure…');
@@ -744,17 +755,6 @@ async function runConversion() {
     const finalPdfBytes = await outDoc.save({ useObjectStreams: false });
 
     setProgress(92, hasProtection ? 'Applying PDF security locks…' : 'Saving PDF document…');
-
-    // Choose default filename based on first file or custom input
-    const customName = $('#conv-output-name')?.value.trim();
-    let defaultFilename;
-    if (customName) {
-      defaultFilename = customName.endsWith('.pdf') ? customName : customName + '.pdf';
-    } else if (files.length === 1) {
-      defaultFilename = files[0].name.replace(/\.[^/.]+$/, '') + '.pdf';
-    } else {
-      defaultFilename = 'Converted Document.pdf';
-    }
 
     let savedPath = null;
     if (hasProtection) {
@@ -824,7 +824,11 @@ function setAppMode(mode) {
   const btnConverter = $('#btn-mode-converter');
 
   if (mode === 'converter') {
+    if (typeof stopAutoScroll === 'function') stopAutoScroll();
     if (viewerToolbar) viewerToolbar.hidden = true;
+    if ($('#editbar')) $('#editbar').hidden = true;
+    if ($('#searchbar')) $('#searchbar').hidden = true;
+    if ($('#statusbar')) $('#statusbar').hidden = true;
     if (viewerMain) viewerMain.hidden = true;
     if (converterView) converterView.hidden = false;
     if (btnViewer) btnViewer.classList.remove('active');
@@ -835,6 +839,9 @@ function setAppMode(mode) {
     if (converterView) converterView.hidden = true;
     if (btnViewer) btnViewer.classList.add('active');
     if (btnConverter) btnConverter.classList.remove('active');
+    if (typeof updateEditBar === 'function') updateEditBar();
+    if (typeof syncSearchUI === 'function') syncSearchUI();
+    if (typeof updateStatusBar === 'function') updateStatusBar();
   }
 }
 

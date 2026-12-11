@@ -1,4 +1,4 @@
-Eazy PDF Creator  -  Build Instructions (Windows 10/11)
+Eazy PDF Editor  -  Build Instructions (Windows 10/11)
 ======================================================
 Developed by: Prof. Dattaraj S. Vidyasagar & Prof. Yash D. Vidyasagar
 Publisher:    Vidyasagar Academy (https://www.vsa.edu.in)

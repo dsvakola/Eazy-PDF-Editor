@@ -1,5 +1,5 @@
 'use strict';
-// Eazy PDF Creator — PDF protection module (RC4-128 encryption, PDF 1.4 Rev 3)
+// Eazy PDF Editor — PDF protection module (RC4-128 encryption, PDF 1.4 Rev 3)
 // Pure-JS RC4 so it works even when OpenSSL has RC4 disabled (Electron 33+).
 // Copyright (C) 2026 Vidyasagar Academy — GPL-3.0-or-later
 
