@@ -23,6 +23,15 @@ Double-click `BUILD-INSTALLER.bat`. It runs `pnpm install`, builds the printer h
 - `EazyPDFEditor_<version>_Setup.exe` (installer; adds the printer, needs administrator rights)
 - `EazyPDFEditor_<version>_Portable.exe` (runs without installing; needs the WebView2 Runtime, present on Windows 11)
 
+## MSIX package (Microsoft Store)
+
+Double-click `BUILD-MSIX.bat` (needs the Windows 11 SDK for `makeappx.exe`; build the app first with
+`BUILD-INSTALLER.bat` or let the file do it). It writes `Release\EazyPDFEditor_<version>.msix`,
+unsigned and ready for the Store. To test-install on this PC, set `EAZY_PFX`, `EAZY_PFX_PASSWORD` and
+`EAZY_PUBLISHER` first and the file signs the package.
+The MSIX package does not include the "Eazy PDF Editor" printer (a package cannot add printers);
+use the Setup installer for that.
+
 While developing: `pnpm install`, then `pnpm tauri dev`.
 
 ## Layout
