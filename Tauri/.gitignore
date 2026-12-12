@@ -4,3 +4,4 @@ public/lib
 src-tauri/target
 src-tauri/gen
 Release
+printer-helper/target

@@ -1,0 +1,31 @@
+[package]
+name = "eazy-print-watcher"
+version = "3.0.0"
+edition = "2021"
+description = "Eazy PDF Editor printer helper: installs the Eazy PDF Editor printer and opens printed documents in the editor"
+authors = ["Vidyasagar Academy <softinquiry@vsa.edu.in>"]
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "EazyPrintWatcher"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Printing",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true
+panic = "abort"
