@@ -1,0 +1,31 @@
+{
+  "name": "eazy-pdf-editor",
+  "private": true,
+  "version": "3.0.0",
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "assets": "node scripts/copy-pdfjs-assets.mjs",
+    "dev": "node scripts/copy-pdfjs-assets.mjs && vite",
+    "build": "node scripts/copy-pdfjs-assets.mjs && tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@neslinesli93/qpdf-wasm": "0.3.1",
+    "@pdf-lib/fontkit": "^1.1.1",
+    "@tauri-apps/api": "^2",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.0",
+    "markdown-it": "^15.0.3",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "4.10.38",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@types/markdown-it": "^14.1.2",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16"
+  }
+}
