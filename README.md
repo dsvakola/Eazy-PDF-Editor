@@ -30,7 +30,12 @@
 - **Page Organizer & Document Tools**: Reorder pages via drag-and-drop, rotate, duplicate, insert blank pages, merge/insert pages from other PDFs, extract/split pages, crop pages, add watermarks, add headers/footers/page numbers, edit metadata, and export pages as PNG/JPG images.
 - **Reading Modes**: Continuous scroll, single page, two-page facing spread, Auto-Scroll (`Ctrl+Shift+H`), Read Out Loud, Presentation mode (`F5`), and 3 built-in reading themes (Light, Dark, Sepia).
 
-### 4. 🛡️ 100% Offline & Private
+### 4. 🖨️ Eazy PDF Editor Printer
+- The installer adds an **Eazy PDF Editor** printer to Windows. Print from any program (Word, Excel, a browser...) and the document opens in Eazy PDF Editor as a PDF.
+- Printed files are kept in `Documents\Eazy PDF Editor\Printed`.
+- It uses Windows' own "Microsoft Print to PDF" driver, so no extra driver is installed. The installer needs administrator rights and installs for all users. The portable version does not add the printer.
+
+### 5. 🛡️ 100% Offline & Private
 - Completely offline local processing. Zero telemetry, zero analytics, zero network uploads.
 - Read our [Privacy Policy](privacy-policy.md).
 
@@ -50,6 +55,7 @@
 Requirements:
 - [Node.js](https://nodejs.org) (LTS), used only by the build tools
 - [pnpm](https://pnpm.io/installation)
+- [Rust](https://rustup.rs) (stable, MSVC), for the printer helper in `printer-helper/`
 
 ```powershell
 pnpm install      # install dependencies

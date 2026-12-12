@@ -1,7 +1,7 @@
 {
   "name": "eazy-pdf-editor",
   "productName": "Eazy PDF Editor",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Eazy PDF Editor - Professional PDF Editor, Viewer & Lossless Creator by Vidyasagar Academy",
   "author": {
     "name": "Vidyasagar Academy",
@@ -66,6 +66,12 @@
           "icon": "build/icon.ico",
           "role": "Editor"
         }
+      ],
+      "extraResources": [
+        {
+          "from": "printer-helper/target/release/EazyPrintWatcher.exe",
+          "to": "EazyPrintWatcher.exe"
+        }
       ]
     },
     "portable": {
@@ -74,7 +80,7 @@
     "nsis": {
       "artifactName": "EazyPDFEditor_${version}_Setup.${ext}",
       "oneClick": false,
-      "perMachine": false,
+      "perMachine": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
@@ -82,7 +88,8 @@
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "license": "LICENSE.txt",
-      "uninstallDisplayName": "Eazy PDF Editor ${version}"
+      "uninstallDisplayName": "Eazy PDF Editor ${version}",
+      "include": "build/installer.nsh"
     },
     "appx": {
       "applicationId": "VidyasagarAcademy.EazyPDFEditor",

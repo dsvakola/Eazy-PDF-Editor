@@ -18,4 +18,5 @@ This product includes third-party software:
 - JSZip (MIT License or GPL v3)
 - markdown-it (MIT License)
 - regenerator-runtime (MIT License)
+- windows-rs crate by Microsoft (MIT License or Apache License 2.0)
 - Noto Sans and Noto Sans Devanagari fonts (SIL Open Font License 1.1)

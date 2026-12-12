@@ -15,6 +15,13 @@ if errorlevel 1 (
   )
 )
 
+echo Step 1b: checking Rust (needed for the printer helper)...
+where cargo >nul 2>&1
+if errorlevel 1 (
+  echo Rust was not found. Please install it from https://rustup.rs and run this file again.
+  goto fail
+)
+
 for /f "usebackq delims=" %%v in (`node -p "require('./package.json').version"`) do set "VER=%%v"
 if not defined VER goto fail
 set "TMPOUT=%TEMP%\EazyPDFEditor-build-%RANDOM%%RANDOM%"
@@ -24,6 +31,8 @@ call pnpm install
 if errorlevel 1 goto fail
 
 echo Step 3: building version %VER%...
+call cargo build --release --manifest-path printer-helper\Cargo.toml
+if errorlevel 1 goto fail
 call pnpm run copy-libs
 if errorlevel 1 goto fail
 call pnpm exec electron-builder --win --config.directories.output="%TMPOUT%"

@@ -9,6 +9,7 @@ Repository:    https://github.com/dsvakola/Eazy-PDF-Editor
 Requirements:
 - Node.js LTS (https://nodejs.org), used only by the build tools
 - pnpm (https://pnpm.io/installation)
+- Rust (https://rustup.rs), for the printer helper
 
 Build: double-click BUILD-INSTALLER.bat.
 The Release folder then holds:

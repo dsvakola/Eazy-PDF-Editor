@@ -149,7 +149,20 @@ if (!gotLock) {
     pendingFiles = approveFiles(pdfArgs(process.argv));
     lockDownSession();
     createWindow();
+    startPrintWatcher();
   });
+}
+
+// Starts the printer helper for this user if the installer added the "Eazy PDF Editor" printer.
+// The helper keeps one copy per user and opens every printed document in this app.
+function startPrintWatcher() {
+  if (process.platform !== 'win32' || !app.isPackaged || process.env.PORTABLE_EXECUTABLE_DIR) return;
+  const exe = path.join(process.resourcesPath, 'EazyPrintWatcher.exe');
+  const spool = path.join(process.env.ProgramData || 'C:\\ProgramData', 'EazyPDFEditor', 'Print');
+  if (!fs.existsSync(exe) || !fs.existsSync(spool)) return;
+  try {
+    require('child_process').spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  } catch { /* the printer simply stays inactive until the next sign-in */ }
 }
 
 const RENDERER_DIR = path.join(__dirname, 'renderer');
