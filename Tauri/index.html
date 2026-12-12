@@ -747,6 +747,15 @@
 </div>
 
 <div id="dropzone" hidden><div>Drop PDF or Document files to open</div></div>
+<div id="conv-job" role="status" aria-live="polite" hidden>
+  <div class="cj-head"><span id="cj-title">Converting to PDF</span><span id="cj-count"></span></div>
+  <div id="cj-stage">Preparing…</div>
+  <div class="conv-progress-track"><div id="cj-fill" class="conv-progress-bar" style="width: 0%"></div></div>
+  <div class="cj-buttons">
+    <button id="cj-pause" type="button" class="cj-btn" title="Pause the conversion">Pause</button>
+    <button id="cj-cancel" type="button" class="cj-btn" title="Stop converting">Cancel</button>
+  </div>
+</div>
 <div id="toast" hidden></div>
 <div id="menu" hidden></div>
 <div id="ctx-menu" hidden></div>

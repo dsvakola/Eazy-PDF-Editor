@@ -4,6 +4,7 @@
 mod approvals;
 mod args;
 mod commands;
+mod convert;
 mod delivery;
 mod error;
 mod fsio;
@@ -125,6 +126,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+    // Hidden conversion windows must not keep the app alive once the main window is gone.
+    if matches!(event, WindowEvent::Destroyed) && window.label() == MAIN {
+        window.app_handle().exit(0);
+        return;
+    }
     if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, position }) = event {
         let files: Vec<String> = paths
             .iter()
@@ -156,6 +162,11 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .manage(convert::Jobs::default())
+        .manage(convert::Pages::default())
+        .register_uri_scheme_protocol(convert::PAGE_SCHEME, |ctx, request| {
+            convert::serve_page(&ctx.app_handle().state::<convert::Pages>(), &request)
+        })
         .setup(setup)
         .on_window_event(on_window_event)
         .invoke_handler(tauri::generate_handler![
@@ -171,7 +182,10 @@ pub fn run() {
             commands::save_copy,
             commands::save_direct,
             commands::write_file_in_dir,
-            commands::convert_to_pdf,
+            convert::office_available,
+            convert::convert_office,
+            convert::html_to_pdf,
+            convert::convert_control,
             commands::store_get,
             commands::store_set,
             commands::confirm_app_close,

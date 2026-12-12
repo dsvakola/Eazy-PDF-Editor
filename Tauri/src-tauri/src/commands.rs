@@ -335,20 +335,6 @@ pub async fn write_file_in_dir(
     Ok(full.to_string_lossy().into_owned())
 }
 
-/// Office documents, text and web pages to PDF: arrives with the converter step.
-#[tauri::command]
-pub async fn convert_to_pdf(
-    state: State<'_, AppState>,
-    path: String,
-    options: Value,
-) -> AppResult<Response> {
-    require_file(&state, &path)?;
-    let _ = options;
-    Err(AppError::msg(
-        "Converting this kind of file is not available in this build yet.",
-    ))
-}
-
 // ---------- settings ----------
 
 #[tauri::command]

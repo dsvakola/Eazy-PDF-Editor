@@ -7,6 +7,7 @@ import { setAppMode } from './converter';
 import { buildTabView, relayout, releaseAllPages } from './viewer';
 import { cancelSearchScan, hideSelPop, renderSidebar, saveDocument, saveDocumentAs, syncSearchUI } from './features';
 import { updateToolbar } from './ui';
+import { convertToPdf, isCancelled } from './convert';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { DocumentInitParameters } from 'pdfjs-dist/types/src/display/api';
 // Eazy PDF Editor - core: state, helpers, tabs. Copyright (C) 2026 Vidyasagar Academy - GPL
@@ -309,12 +310,10 @@ export async function openFile(p: string) {
   let lockToken: string | null = null;
 
   if (!isPdf) {
-    toast(`Converting ${baseName(p)} to PDF…`, 60000);
     try {
-      bytes = await vra.convertToPdf(p);
-      $('#toast').hidden = true;
+      bytes = await convertToPdf(p);
     } catch (err) {
-      toast(`Could not convert ${baseName(p)}: ${errMsg(err)}`);
+      toast(isCancelled(err) ? 'Conversion cancelled.' : `Could not convert ${baseName(p)}: ${errMsg(err)}`, 6000);
       return;
     }
   } else {

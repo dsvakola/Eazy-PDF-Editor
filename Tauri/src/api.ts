@@ -4,7 +4,7 @@
 // Every call to Rust goes through this file. The function names are the same as in the
 // earlier version, so the rest of the window code did not have to change.
 // PDF bytes always travel as raw binary, never as JSON number lists.
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -74,9 +74,26 @@ export const saveDirect = (targetPath: string, bytes: Uint8Array): Promise<strin
 export const writeFileInDir = (dirPath: string, fileName: string, bytes: Uint8Array): Promise<string> =>
   callWithBytes('write_file_in_dir', bytes, { 'x-dir': dirPath, 'x-name': fileName });
 
-export async function convertToPdf(p: string, opts?: ConvertOptions): Promise<Uint8Array> {
-  return asBytes(await call<ArrayBuffer>('convert_to_pdf', { path: p, options: opts ?? {} }));
+// ---------- converting documents (see convert.ts for the whole flow) ----------
+export interface ConvertProgress { percent: number; message: string }
+export type ConvertAction = 'pause' | 'resume' | 'cancel' | 'end';
+
+function progressChannel(onProgress: (p: ConvertProgress) => void): Channel<ConvertProgress> {
+  const ch = new Channel<ConvertProgress>();
+  ch.onmessage = onProgress;
+  return ch;
 }
+/** Can Microsoft Office convert files with this extension on this computer? */
+export const officeAvailable = (ext: string): Promise<boolean> => call('office_available', { ext });
+/** Word, Excel or PowerPoint file to PDF with Microsoft Office. */
+export async function convertOffice(p: string, opts: ConvertOptions, job: number, onProgress: (p: ConvertProgress) => void): Promise<Uint8Array> {
+  return asBytes(await call<ArrayBuffer>('convert_office', { path: p, options: opts, job, onProgress: progressChannel(onProgress) }));
+}
+/** A complete HTML page to PDF (A4, 15 mm margins), printed offline in a hidden window. */
+export async function htmlToPdf(html: string, landscape: boolean, job: number, onProgress: (p: ConvertProgress) => void): Promise<Uint8Array> {
+  return asBytes(await call<ArrayBuffer>('html_to_pdf', { html, landscape, job, onProgress: progressChannel(onProgress) }));
+}
+export const convertControl = (job: number, action: ConvertAction): Promise<void> => call('convert_control', { job, action });
 
 // ---------- password protection, Fast Web View (qpdf, in a background worker) ----------
 export const unlockPdf = (bytes: Uint8Array, password: string): Promise<UnlockResult> => qpdf.unlock(bytes, password);

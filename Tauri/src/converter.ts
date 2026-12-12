@@ -2,6 +2,7 @@ import * as PDFLib from 'pdf-lib';
 import * as vra from './api';
 import { $, $$, baseName, closeModal, esc, loadPdfLib, openFile, pdfLoad, readPdfUnlocked, showModal, toast, errMsg, canvasBlob } from './core';
 import { PdfText } from './pdf-text';
+import { ConvertJob, convertToPdf, isCancelled } from './convert';
 import { dropUnusedObjects, syncSearchUI } from './features';
 import { stopAutoScroll, updateEditBar, updateStatusBar } from './editor';
 // Eazy PDF Editor — 100% Lossless PDF Creation, Merging & Protection Engine
@@ -35,6 +36,15 @@ const converterState: { files: ConvItem[]; activeTab: string; mergeMode: string;
 };
 
 let convIdCounter = 1;
+
+/** The Excel options set in Creator Studio. */
+function currentExcelOptions(): vra.ConvertOptions {
+  return {
+    excelSheets: ($<HTMLSelectElement>('#conv-xl-sheets')?.value || 'all') as vra.ConvertOptions['excelSheets'],
+    excelGridlines: $<HTMLInputElement>('#conv-xl-gridlines')?.checked !== false,
+    excelFit: ($<HTMLSelectElement>('#conv-xl-fit')?.value || 'fit-width') as vra.ConvertOptions['excelFit'],
+  };
+}
 
 // The Excel options in force; a spreadsheet is converted again when they change.
 function excelOptionSignature() {
@@ -300,7 +310,14 @@ export async function addFilesToConverter(filePaths: string[]) {
   const statusEl = $('#conv-status');
   if (statusEl) statusEl.textContent = 'Inspecting & preparing files…';
 
+  // Files that are converted (not PDFs or pictures) share one progress panel with Pause/Cancel.
+  const needsConversion = (p: string) => !['pdf', 'jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif', 'svg'].includes((p.split('.').pop() || '').toLowerCase());
+  const toConvert = filePaths.filter(needsConversion).length;
+  const job = toConvert ? new ConvertJob(toConvert) : null;
+  let converted = 0;
+
   for (const p of filePaths) {
+    if (job?.cancelled) break;
     const ext = p.split('.').pop()!.toLowerCase();
     const isPdf = ext === 'pdf';
     const isImg = ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif', 'svg'].includes(ext);
@@ -318,12 +335,8 @@ export async function addFilesToConverter(filePaths: string[]) {
       const id = 'conv-' + (convIdCounter++);
 
       if (!isPdf && !isImg) {
-        toast(`Converting ${name} to PDF…`, 60000);
-        const xlSheets = $<HTMLSelectElement>('#conv-xl-sheets')?.value || 'all';
-        const xlGrid = $<HTMLInputElement>('#conv-xl-gridlines')?.checked !== false;
-        const xlFit = $<HTMLSelectElement>('#conv-xl-fit')?.value || 'fit-width';
-        bytes = await vra.convertToPdf(p, { excelSheets: xlSheets as vra.ConvertOptions['excelSheets'], excelGridlines: xlGrid, excelFit: xlFit as vra.ConvertOptions['excelFit'] });
-        $('#toast').hidden = true;
+        job!.setFile(converted++, name);
+        bytes = await convertToPdf(p, currentExcelOptions(), job!);
       } else {
         if (isPdf) {
           const r = await readPdfUnlocked(p);
@@ -380,9 +393,14 @@ export async function addFilesToConverter(filePaths: string[]) {
 
       converterState.files.push(item);
     } catch (err) {
+      if (isCancelled(err)) break;
       console.error('Error loading file for converter:', p, err);
-      toast(`Could not convert "${name}": ${errMsg(err)}`);
+      toast(`Could not convert "${name}": ${errMsg(err)}`, 7000);
     }
+  }
+  if (job) {
+    if (job.cancelled) toast('Conversion cancelled. The files converted so far stay in the list.', 5000);
+    job.end();
   }
 
   renderConverterQueue();
@@ -656,15 +674,19 @@ async function runConversion() {
 
     // Spreadsheets are converted again with the options that are set now (they may have changed since the file was added).
     const xlSig = excelOptionSignature();
-    for (const item of files) {
-      if (item.type === 'excel' && item.convSig !== xlSig) {
-        setProgress(8, `Converting ${item.name} again with the new Excel options…`);
-        item.bytes = await vra.convertToPdf(item.path, {
-          excelSheets: ($<HTMLSelectElement>('#conv-xl-sheets')?.value || 'all') as vra.ConvertOptions['excelSheets'],
-          excelGridlines: $<HTMLInputElement>('#conv-xl-gridlines')?.checked !== false,
-          excelFit: ($<HTMLSelectElement>('#conv-xl-fit')?.value || 'fit-width') as vra.ConvertOptions['excelFit'],
-        });
-        item.convSig = xlSig;
+    const stale = files.filter(item => item.type === 'excel' && item.convSig !== xlSig);
+    if (stale.length) {
+      const job = new ConvertJob(stale.length);
+      try {
+        for (let k = 0; k < stale.length; k++) {
+          const item = stale[k];
+          setProgress(8, `Converting ${item.name} again with the new Excel options…`);
+          job.setFile(k, item.name);
+          item.bytes = await convertToPdf(item.path, currentExcelOptions(), job);
+          item.convSig = xlSig;
+        }
+      } finally {
+        job.end();
       }
     }
 
@@ -905,6 +927,12 @@ async function runConversion() {
       if (progressBox) progressBox.hidden = true;
     }
   } catch (err) {
+    if (isCancelled(err)) {
+      setProgress(0, 'Conversion cancelled.');
+      if (progressBox) progressBox.hidden = true;
+      toast('Conversion cancelled.');
+      return;
+    }
     console.error('Conversion error:', err);
     toast('Conversion error: ' + errMsg(err));
     setProgress(0, 'Error during conversion');

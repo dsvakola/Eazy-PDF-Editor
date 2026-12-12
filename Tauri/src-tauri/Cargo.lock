@@ -816,6 +816,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 name = "eazy-pdf-editor"
 version = "3.0.0"
 dependencies = [
+ "gtk",
  "serde",
  "serde_json",
  "tauri",
@@ -824,6 +825,9 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tempfile",
+ "webkit2gtk",
+ "webview2-com",
+ "windows",
 ]
 
 [[package]]

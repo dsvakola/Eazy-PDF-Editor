@@ -378,6 +378,17 @@ body.theme-dark .nb-head { color: #fbbf24; }
 #dropzone { position: fixed; inset: 0; background: rgba(30,58,114,.55); z-index: 100; display: flex; align-items: center; justify-content: center; pointer-events: none; }
 #dropzone div { background: #fff; color: var(--navy); padding: 22px 40px; font-size: 20px; font-weight: 600; border-radius: 12px; border: 3px dashed var(--navy); }
 #toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: #222; color: #fff; padding: 10px 18px; border-radius: 8px; z-index: 300; max-width: 80vw; box-shadow: 0 4px 16px rgba(0,0,0,.4); }
+/* Conversion progress panel (Pause / Cancel) */
+#conv-job { position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%); z-index: 310; width: min(460px, calc(100vw - 24px)); background: var(--chrome2); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; box-shadow: 0 8px 28px rgba(0,0,0,.35); display: flex; flex-direction: column; gap: 8px; }
+#conv-job .cj-head { display: flex; justify-content: space-between; gap: 10px; font-weight: 600; }
+#cj-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#cj-count { color: var(--muted); font-weight: 400; flex: none; }
+#cj-stage { font-size: 12px; color: var(--muted); min-height: 1.4em; overflow-wrap: anywhere; }
+#conv-job.paused .conv-progress-bar { background: var(--muted); }
+#conv-job .cj-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+#conv-job .cj-btn { border: 1px solid var(--border); background: var(--chrome); border-radius: 6px; padding: 4px 14px; min-width: 84px; }
+#conv-job .cj-btn:hover:not(:disabled) { background: var(--hover); }
+#conv-job .cj-btn:disabled { opacity: .55; cursor: default; }
 #menu { position: fixed; z-index: 200; background: var(--chrome2); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.3); padding: 4px; min-width: 240px; max-width: 460px; max-height: 60vh; overflow: auto; }
 #menu .mi { padding: 7px 10px; border-radius: 5px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #menu .mi:hover { background: var(--hover); }
@@ -441,7 +452,7 @@ body.presentation .pages { padding: 0; min-height: 100%; justify-content: center
 @media print {
   @page { margin: 0; }
   html, body { height: auto; overflow: visible; background: #fff; }
-  #app, #dropzone, #toast, #menu, #selpop, #modal-back { display: none !important; }
+  #app, #dropzone, #toast, #conv-job, #menu, #selpop, #modal-back { display: none !important; }
   #printContainer { display: block; }
   #printContainer img { display: block; width: 100%; max-height: 100vh; object-fit: contain; page-break-after: always; break-after: page; }
 }
