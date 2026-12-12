@@ -1,6 +1,16 @@
 'use strict';
 // Eazy PDF Editor - core: state, helpers, tabs. Copyright (C) 2026 Vidyasagar Academy - GPL
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('lib/pdf.worker.min.js', location.href).href;
+// pdf.js is loaded by pdfjs-init.mjs (worker path is set there).
+// Every document is opened through pdfLoad() so the safety options can never be left out.
+function pdfLoad(opts) {
+  return pdfjsLib.getDocument({
+    cMapUrl: new URL('lib/cmaps/', location.href).href, cMapPacked: true,
+    standardFontDataUrl: new URL('lib/standard_fonts/', location.href).href,
+    ...opts,
+    isEvalSupported: false,   // never compile font code with eval / new Function
+    enableXfa: false,         // XFA forms are not rendered (they bring their own HTML)
+  });
+}
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -95,7 +105,25 @@ function removeRecent(p) { state.recent = state.recent.filter(x => x !== p); sav
 
 // ---------- small UI helpers ----------
 let toastTimer;
+// ---- Status bar live messages (left side) ----
+// Priority: a short-lived action message, then the hint for the control under the mouse,
+// then the base message for the current tool or view.
+const statusLine = { base: 'Ready', hover: '', flash: '', timer: null };
+function renderStatusMsg() {
+  const el = $('#sb-msg'); if (!el) return;
+  const text = statusLine.flash || statusLine.hover || statusLine.base;
+  if (el.textContent !== text) el.textContent = text;
+}
+function setStatusBase(msg) { statusLine.base = msg || 'Ready'; renderStatusMsg(); }
+function setStatusHover(msg) { statusLine.hover = msg || ''; renderStatusMsg(); }
+function statusMsg(msg, ms = 4000) {
+  statusLine.flash = msg || ''; clearTimeout(statusLine.timer);
+  if (msg && ms > 0) statusLine.timer = setTimeout(() => { statusLine.flash = ''; renderStatusMsg(); }, ms);
+  renderStatusMsg();
+}
+
 function toast(msg, ms = 3200) {
+  statusMsg(msg, Math.max(ms, 4000));
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, ms);
 }
@@ -170,6 +198,33 @@ function askPassword(reason) {
   return p;
 }
 
+// ---------- password-protected PDFs ----------
+// pdf-lib cannot decrypt, so encrypted PDFs are unlocked first (qpdf, in the main process)
+// and all editing happens on the unlocked bytes. On save the original protection is put back.
+async function loadPdfLib(bytes) {
+  try { return await PDFLib.PDFDocument.load(bytes); }
+  catch (e) {
+    if (/encrypted/i.test((e && e.message) || '')) throw new Error('This PDF is password protected and could not be unlocked for editing.');
+    throw e;
+  }
+}
+
+// Reads a PDF from disk and unlocks it when needed (asks for the password, as often as needed).
+// Returns { bytes, token } (token is null for a normal PDF) or null if the user cancelled.
+async function readPdfUnlocked(p) {
+  const raw = await vra.readFile(p);
+  let r = await vra.unlockPdf(raw, '');          // many files only restrict printing/copying: empty password
+  let wrong = false;
+  while (r.needPassword) {
+    const pw = await askPassword(wrong ? 2 : 1);
+    if (pw === null) return null;
+    r = await vra.unlockPdf(raw, pw);
+    wrong = true;
+  }
+  if (r.error) throw new Error(r.error);
+  return r.encrypted ? { bytes: r.bytes, token: r.token } : { bytes: raw, token: null };
+}
+
 function hideMenu() { $('#menu').hidden = true; }
 function showMenu(anchor, items) {
   const m = $('#menu');
@@ -214,6 +269,7 @@ async function openFile(p) {
   const ext = p.split('.').pop().toLowerCase();
   const isPdf = ext === 'pdf';
   let bytes;
+  let lockToken = null;
 
   if (!isPdf) {
     toast(`Converting ${baseName(p)} to PDF…`, 60000);
@@ -225,26 +281,27 @@ async function openFile(p) {
       return;
     }
   } else {
-    try { bytes = await vra.readFile(p); }
-    catch (e) { toast('Could not open "' + baseName(p) + '". The file may have been moved or deleted.'); removeRecent(p); return; }
+    try {
+      const r = await readPdfUnlocked(p);
+      if (!r) return;                       // user cancelled the password box
+      bytes = r.bytes; lockToken = r.token;
+    } catch (e) {
+      if (e && /could not be unlocked|damaged|invalid|not a PDF/i.test(e.message || '')) { toast('Could not open "' + baseName(p) + '": ' + e.message); return; }
+      toast('Could not open "' + baseName(p) + '". The file may have been moved or deleted.'); removeRecent(p); return;
+    }
   }
 
   const info = await vra.fileInfo(p);
-  const task = pdfjsLib.getDocument({
-    data: bytes.slice(0),
-    cMapUrl: new URL('lib/cmaps/', location.href).href, cMapPacked: true,
-    standardFontDataUrl: new URL('lib/standard_fonts/', location.href).href,
-  });
-  task.onPassword = (update, reason) => {
-    askPassword(reason).then(pw => { if (pw === null) task.destroy(); else update(pw); });
-  };
+  const task = pdfLoad({ data: bytes.slice(0) });
   let pdf;
   try { pdf = await task.promise; }
   catch (e) {
-    if (e && e.name !== 'PasswordException' && !/destroyed/i.test(e.message || '')) toast('Could not open "' + baseName(p) + '": ' + (e.message || e));
+    if (lockToken) vra.forgetLock(lockToken);
+    if (!/destroyed/i.test(e.message || '')) toast('Could not open "' + baseName(p) + '": ' + (e.message || e));
     return;
   }
   const tab = createTab(p, pdf, info, bytes, !isPdf);
+  tab.lockToken = lockToken;
   state.tabs.push(tab);
   addRecent(p);
   if (typeof setAppMode === 'function') setAppMode('viewer');
@@ -348,6 +405,7 @@ async function closeTab(tab) {
   releaseAllPages(tab);
   if (tab.scroller) tab.scroller.remove();
   try { tab.pdf.destroy(); } catch (e) { /* ignore */ }
+  if (tab.lockToken) vra.forgetLock(tab.lockToken);
   state.tabs.splice(i, 1);
   if (state.active === tab) {
     state.active = null;

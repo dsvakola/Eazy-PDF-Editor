@@ -265,11 +265,11 @@ document.addEventListener('keydown', (e) => {
 // ---------- drag & drop ----------
 let dragDepth = 0;
 const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
-document.addEventListener('dragenter', (e) => { if (hasFiles(e)) { dragDepth++; $('#dropzone').hidden = false; e.preventDefault(); } });
+document.addEventListener('dragenter', (e) => { if (hasFiles(e)) { dragDepth++; $('#dropzone').hidden = false; statusMsg('Dragging files: release the mouse button to open them.', 0); e.preventDefault(); } });
 document.addEventListener('dragover', (e) => { e.preventDefault(); });
-document.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $('#dropzone').hidden = true; });
+document.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) { $('#dropzone').hidden = true; statusMsg(''); } });
 document.addEventListener('drop', (e) => {
-  e.preventDefault(); dragDepth = 0; $('#dropzone').hidden = true;
+  e.preventDefault(); dragDepth = 0; $('#dropzone').hidden = true; statusMsg('');
   const isConverter = $('#converter-view') && !$('#converter-view').hidden;
   const allPaths = Array.from(e.dataTransfer.files).map(f => vra.pathForFile(f)).filter(Boolean);
   if (!allPaths.length) return;
@@ -285,6 +285,25 @@ document.addEventListener('drop', (e) => {
     setAppMode('converter');
     addFilesToConverter(allPaths);
   }
+});
+
+// ---------- status bar: live hints for the control under the mouse ----------
+function hintFor(el) {
+  const t = el.closest('[title], [aria-label], .menu-action, .menu-title, button');
+  if (!t || t.id === 'statusbar' || t.closest('#statusbar')) return '';
+  return (t.getAttribute('title') || t.getAttribute('aria-label') || t.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+document.addEventListener('mouseover', (e) => { if (e.target instanceof Element) setStatusHover(hintFor(e.target)); });
+document.documentElement.addEventListener('mouseleave', () => setStatusHover(''));
+document.addEventListener('pointerdown', (e) => {
+  if (!(e.target instanceof Element) || !e.target.closest('.page')) return;
+  const lbl = TOOL_LABELS[state.tool];
+  if (state.tool && state.tool !== 'select' && lbl) statusMsg(`${lbl}: release the mouse button to finish.`, 0);
+  else if (state.tool === 'hand') statusMsg('Scrolling the page…', 0);
+});
+document.addEventListener('pointerup', () => {
+  const f = statusLine.flash;
+  if (f && (f.endsWith('to finish.') || f === 'Scrolling the page…')) statusMsg('');
 });
 
 // ---------- start-up ----------
@@ -303,6 +322,7 @@ document.addEventListener('drop', (e) => {
   initEditBar();
   setupDrawingHandlers();
   updateStatusBar();
+  vra.version().then(v => { $('#sb-brand').textContent = `Vidyasagar Academy | v${v}`; });
   vra.onOpenFiles((files) => openFiles(files));
   if (vra.onRequestAppClose) vra.onRequestAppClose(() => handleAppCloseRequest());
   const files = await vra.initialFiles();

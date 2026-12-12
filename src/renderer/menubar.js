@@ -239,7 +239,7 @@ function initMenuBar() {
 
   // Help menu
   onAction('ma-shortcuts', () => showAbout());
-  onAction('ma-privacy', () => vra.openExternal('https://github.com/dsvakola/Eazy-PDF-Editor/blob/main/PRIVACY-POLICY.md'));
-  onAction('ma-website', () => vra.openExternal('https://www.vsa.edu.in'));
+  onAction('ma-privacy', () => vra.openExternal('https://github.com/dsvakola/Eazy-PDF-Editor/blob/main/privacy-policy.md'));
+  onAction('ma-website', () => vra.openExternal('https://vsa.edu.in/software/'));
   onAction('ma-about', () => showAbout());
 }

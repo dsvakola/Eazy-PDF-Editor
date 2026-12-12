@@ -659,7 +659,7 @@ async function renderThumb(tab, el) {
     const page = await tab.pdf.getPage(num);
     const rot = (page.rotate + tab.rotation) % 360;
     const v1 = page.getViewport({ scale: 1, rotation: rot });
-    const ratio = 1.5, s = THUMB_W / v1.width;
+    const ratio = Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 4), s = THUMB_W / v1.width;
     const vp = page.getViewport({ scale: s * ratio, rotation: rot });
     const canvas = el.querySelector('canvas');
     if (!canvas) return;
@@ -765,6 +765,8 @@ async function loadImgEl(src) {
   });
 }
 
+const PRINT_MAX_PIXELS = 26e6;
+
 async function printDocument() {
   const tab = state.active; if (!tab) return;
   const box = $('#printContainer'); box.innerHTML = '';
@@ -775,7 +777,9 @@ async function printDocument() {
       const page = await tab.pdf.getPage(i);
       const rot = (page.rotate + tab.rotation) % 360;
       const v1 = page.getViewport({ scale: 1, rotation: rot });
-      const s = Math.min(2, 2400 / v1.width);
+      // Print at 300 dpi (220 dpi for long documents), within a memory limit per page.
+      let s = (tab.numPages > 40 ? 220 : 300) / 72;
+      if (v1.width * v1.height * s * s > PRINT_MAX_PIXELS) s = Math.sqrt(PRINT_MAX_PIXELS / (v1.width * v1.height));
       const vp = page.getViewport({ scale: s, rotation: rot });
       const c = document.createElement('canvas'); c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
       const ctx = c.getContext('2d', { alpha: false });
@@ -892,7 +896,9 @@ async function printDocument() {
         ctx.restore();
       }
 
-      const blob = await new Promise(res => c.toBlob(res, 'image/png'));
+      // PNG keeps text perfectly sharp; long documents use high-quality JPEG to save memory.
+      const asPng = tab.numPages <= 12;
+      const blob = await new Promise(res => (asPng ? c.toBlob(res, 'image/png') : c.toBlob(res, 'image/jpeg', 0.94)));
       const url = URL.createObjectURL(blob); urls.push(url);
       const img = new Image(); img.src = url; box.appendChild(img);
       await img.decode().catch(() => {});
@@ -914,9 +920,6 @@ const hexRgb = (h) => {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 };
 
-function toWinAnsiSafe(str) {
-  return String(str || '').replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, '?');
-}
 
 async function resolvePdfFont(doc, family, bold, italic) {
   const { StandardFonts } = PDFLib;
@@ -999,10 +1002,138 @@ async function importPdfNotesForPage(tab, pageNum, page) {
   return added;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// True redaction
+// A black box drawn over a page hides nothing: the text, images and drawings underneath
+// stay in the file. For every page that has Redact boxes we therefore
+//   1. render the page (as it is in the file) to a high-resolution image,
+//   2. paint the redacted areas solid black in that image,
+//   3. replace the page's content with only that image (links, form fields and
+//      other annotations of that page are removed too),
+//   4. drop every object that is no longer used, so the old content cannot survive
+//      anywhere in the saved file.
+// Whiteout stays a visual cover only (it is meant for hiding small marks, not secrets).
+// ─────────────────────────────────────────────────────────────────────────────
+const REDACT_DPI = 300;
+const REDACT_MAX_PIXELS = 24e6;   // keeps very large pages within canvas limits
+
+function redactionPages(tab) {
+  return Object.keys(tab.annots || {})
+    .filter(pn => (tab.annots[pn] || []).some(a => a.type === 'redact' && a.rect))
+    .map(Number).sort((a, b) => a - b);
+}
+
+async function renderRedactedPageImage(tab, pageNum) {
+  const page = await tab.pdf.getPage(pageNum);
+  const base = page.getViewport({ scale: 1, rotation: 0 });
+  let scale = REDACT_DPI / 72;
+  const area = base.width * base.height * scale * scale;
+  if (area > REDACT_MAX_PIXELS) scale *= Math.sqrt(REDACT_MAX_PIXELS / area);
+  const vp = page.getViewport({ scale, rotation: 0 });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(vp.width));
+  canvas.height = Math.max(1, Math.round(vp.height));
+  const ctx = canvas.getContext('2d', { alpha: false });
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.ENABLE }).promise;
+  ctx.fillStyle = '#000000';
+  for (const a of tab.annots[pageNum] || []) {
+    if (a.type !== 'redact' || !a.rect) continue;
+    const [x1, y1, x2, y2] = vp.convertToViewportRectangle(a.rect);
+    const left = Math.floor(Math.min(x1, x2)) - 1, top = Math.floor(Math.min(y1, y2)) - 1;
+    const right = Math.ceil(Math.max(x1, x2)) + 1, bottom = Math.ceil(Math.max(y1, y2)) + 1;
+    ctx.fillRect(left, top, right - left, bottom - top);
+  }
+  const blob = await new Promise((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error('Could not create the redacted page image.'))), 'image/png'));
+  const png = new Uint8Array(await blob.arrayBuffer());
+  canvas.width = canvas.height = 0;
+  // view = [x1, y1, x2, y2] of the visible page area (crop box) in PDF units
+  return { png, view: page.view.slice() };
+}
+
+// Delete every indirect object that can no longer be reached from the document root.
+function dropUnusedObjects(doc) {
+  const { PDFRef, PDFDict, PDFArray, PDFStream } = PDFLib;
+  const ctx = doc.context;
+  const seen = new Set();
+  const stack = [];
+  const pushVal = (v) => { if (v) stack.push(v); };
+  pushVal(ctx.trailerInfo.Root);
+  pushVal(ctx.trailerInfo.Info);
+  while (stack.length) {
+    let v = stack.pop();
+    if (v instanceof PDFRef) {
+      const key = v.toString();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      v = ctx.lookup(v);
+      if (!v) continue;
+    }
+    if (v instanceof PDFStream) v = v.dict;
+    if (v instanceof PDFDict) { for (const [, val] of v.entries()) pushVal(val); }
+    else if (v instanceof PDFArray) { for (let i = 0; i < v.size(); i++) pushVal(v.get(i)); }
+  }
+  let removed = 0;
+  for (const [ref] of ctx.enumerateIndirectObjects()) {
+    if (!seen.has(ref.toString())) { ctx.delete(ref); removed++; }
+  }
+  return removed;
+}
+
+async function applyTrueRedactions(tab, doc) {
+  const pages = redactionPages(tab);
+  if (!pages.length) return 0;
+  const { PDFName, PDFRef } = PDFLib;
+  const form = (() => { try { return doc.getForm(); } catch (e) { return null; } })();
+  let done = 0;
+  for (const pn of pages) {
+    if (pn < 1 || pn > doc.getPageCount()) continue;
+    const page = doc.getPage(pn - 1);
+    const pageRef = page.ref;
+
+    // Form fields whose widgets sit on this page would keep their values: remove them.
+    if (form) {
+      for (const field of form.getFields()) {
+        const widgets = field.acroField.getWidgets();
+        const onThisPage = widgets.filter(w => w.P() === pageRef || (w.P() instanceof PDFRef && pageRef && w.P().toString() === pageRef.toString()));
+        if (widgets.length && onThisPage.length === widgets.length) {
+          try { form.removeField(field); } catch (e) { /* removed below with the page annotations */ }
+        }
+      }
+    }
+
+    const { png, view } = await renderRedactedPageImage(tab, pn);
+    const img = await doc.embedPng(png);
+    const [vx1, vy1, vx2, vy2] = view;
+    const w = vx2 - vx1, h = vy2 - vy1;
+    const ops = `q\n${w} 0 0 ${h} ${vx1} ${vy1} cm\n/RedactedPage Do\nQ\n`;
+    const contentRef = doc.context.register(doc.context.flateStream(ops));
+    const node = page.node;
+    node.set(PDFName.of('Contents'), contentRef);
+    node.set(PDFName.of('Resources'), doc.context.obj({ XObject: { RedactedPage: img.ref } }));
+    for (const k of ['Annots', 'Thumb', 'PieceInfo', 'Metadata', 'StructParents', 'B', 'AA']) node.delete(PDFName.of(k));
+    done++;
+  }
+  if (done) {
+    // Tagged-PDF structure can repeat page text (ActualText / Alt). It is removed so
+    // redacted words cannot survive there.
+    doc.catalog.delete(PDFName.of('StructTreeRoot'));
+    doc.catalog.delete(PDFName.of('MarkInfo'));
+    // The form may now be empty or point to removed fields; keep it consistent.
+    if (form) { try { form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false)); } catch (e) { /* ignore */ } }
+    dropUnusedObjects(doc);
+  }
+  return done;
+}
+
 async function buildAnnotatedPdf(tab, opts = {}) {
   const bytes = tab.pdfBytes || await vra.readFile(tab.path);
-  const { PDFDocument, rgb, BlendMode, PDFHexString, PDFName, PDFArray, degrees } = PDFLib;
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const { rgb, BlendMode, PDFHexString, PDFName, PDFArray, degrees } = PDFLib;
+  const doc = await loadPdfLib(bytes);
+
+  // Real redaction first, so everything below is drawn on top of the cleaned pages.
+  await applyTrueRedactions(tab, doc);
 
   // Remove existing /Text sticky note annotations on pages we already imported so edits/deletes apply cleanly without duplicates
   if (tab.importedNotePages) {
@@ -1059,12 +1190,14 @@ async function buildAnnotatedPdf(tab, opts = {}) {
         const font = await getFont(a.fontFamily, a.bold, a.italic);
         const size = a.fontSize || 14;
         const lh = size * 1.2;
-        const lines = toWinAnsiSafe(a.text).split('\n');
+        const style = { bold: !!a.bold, italic: !!a.italic };
+        const lines = [];
+        for (const ln of String(a.text || '').split('\n')) lines.push(await PdfText.line(doc, ln, font, style));
         const [r, g, b] = hexRgb(a.color || '#000000');
 
         if (a.fillColor && a.fillColor !== 'transparent') {
           let maxW = 0;
-          for (const ln of lines) maxW = Math.max(maxW, font.widthOfTextAtSize(ln || ' ', size));
+          for (const ln of lines) maxW = Math.max(maxW, ln.width(size), font.widthOfTextAtSize(' ', size));
           const [fr, fg, fb] = hexRgb(a.fillColor);
           const boxH = lines.length * lh + 4;
           const boxW = maxW + 8;
@@ -1077,8 +1210,8 @@ async function buildAnnotatedPdf(tab, opts = {}) {
           if (pageRot === 90) { tx = a.pt[0] + offset; ty = a.pt[1]; }
           else if (pageRot === 180) { tx = a.pt[0]; ty = a.pt[1] + offset; }
           else if (pageRot === 270) { tx = a.pt[0] - offset; ty = a.pt[1]; }
-          page.drawText(ln, {
-            x: tx, y: ty, size, font, color: rgb(r, g, b),
+          ln.draw(page, {
+            x: tx, y: ty, size, color: rgb(r, g, b),
             ...(pageRot ? { rotate: degrees(pageRot) } : {}),
           });
         });
@@ -1159,17 +1292,17 @@ async function buildAnnotatedPdf(tab, opts = {}) {
           const [r, g, b] = hexRgb(a.color || '#b91c1c');
           page.drawRectangle({ x: minX, y: minY, width: w, height: h, borderColor: rgb(r, g, b), borderWidth: 2 });
           const font = await getFont('Helvetica', true, false);
-          const label = toWinAnsiSafe(a.label || 'APPROVED');
+          const label = await PdfText.line(doc, a.label || 'APPROVED', font, { bold: true });
           let fs = clamp(h * (a.sub ? 0.36 : 0.44), 7, 22);
-          while (fs > 6 && font.widthOfTextAtSize(label, fs) > Math.max(10, w - 10)) fs -= 0.5;
-          const tw = font.widthOfTextAtSize(label, fs);
-          page.drawText(label, { x: minX + Math.max(2, (w - tw) / 2), y: minY + h * (a.sub ? 0.48 : 0.35), size: fs, font, color: rgb(r, g, b) });
+          while (fs > 6 && label.width(fs) > Math.max(10, w - 10)) fs -= 0.5;
+          const tw = label.width(fs);
+          label.draw(page, { x: minX + Math.max(2, (w - tw) / 2), y: minY + h * (a.sub ? 0.48 : 0.35), size: fs, color: rgb(r, g, b) });
           if (a.sub) {
             const subFont = await getFont('Helvetica', false, false);
-            const subTxt = toWinAnsiSafe(a.sub);
+            const subTxt = await PdfText.line(doc, a.sub, subFont, {});
             const sfs = Math.max(6, fs * 0.55);
-            const stw = subFont.widthOfTextAtSize(subTxt, sfs);
-            page.drawText(subTxt, { x: minX + Math.max(2, (w - stw) / 2), y: minY + h * 0.16, size: sfs, font: subFont, color: rgb(r, g, b) });
+            const stw = subTxt.width(sfs);
+            subTxt.draw(page, { x: minX + Math.max(2, (w - stw) / 2), y: minY + h * 0.16, size: sfs, color: rgb(r, g, b) });
           }
         }
       } else if (a.type === 'note' && !opts.flattenOnly) {
@@ -1199,7 +1332,7 @@ async function reloadTabBytes(tab, bytes) {
   const prevPdf = tab.pdf;
   const prevScroller = tab.scroller;
 
-  const task = pdfjsLib.getDocument({
+  const task = pdfLoad({
     data: bytes.slice(0),
     cMapUrl: new URL('lib/cmaps/', location.href).href, cMapPacked: true,
     standardFontDataUrl: new URL('lib/standard_fonts/', location.href).href,
@@ -1267,7 +1400,7 @@ async function deleteActivePage(tab) {
     if (typeof pushUndo === 'function') pushUndo(tab, true);
     const { PDFDocument } = PDFLib;
     const baseBytes = tab.pdfBytes || await vra.readFile(tab.path);
-    const doc = await PDFDocument.load(baseBytes, { ignoreEncryption: true });
+    const doc = await loadPdfLib(baseBytes);
     const delPage = tab.page;
     doc.removePage(delPage - 1);
     const newBytes = await doc.save({ useObjectStreams: false });
@@ -1286,7 +1419,7 @@ async function rotateActivePage(tab, deg = 90) {
     if (typeof pushUndo === 'function') pushUndo(tab, true);
     const { PDFDocument, degrees } = PDFLib;
     const baseBytes = tab.pdfBytes || await vra.readFile(tab.path);
-    const doc = await PDFDocument.load(baseBytes, { ignoreEncryption: true });
+    const doc = await loadPdfLib(baseBytes);
     const p = doc.getPage(tab.page - 1);
     const cur = p.getRotation().angle;
     p.setRotation(degrees((cur + deg + 360) % 360));
@@ -1305,7 +1438,7 @@ async function insertBlankPage(tab) {
     if (typeof pushUndo === 'function') pushUndo(tab, true);
     const { PDFDocument } = PDFLib;
     const baseBytes = tab.pdfBytes || await vra.readFile(tab.path);
-    const doc = await PDFDocument.load(baseBytes, { ignoreEncryption: true });
+    const doc = await loadPdfLib(baseBytes);
     const curPage = doc.getPage(tab.page - 1);
     const { width, height } = curPage.getSize();
     const insertAfter = tab.page;
@@ -1320,6 +1453,60 @@ async function insertBlankPage(tab) {
   }
 }
 
+// After a save the edits are part of the PDF itself. Older undo steps only hold edit lists,
+// and re-applying them on the saved file would draw everything twice. So the history is
+// replaced by one step that holds the complete document as it was before the save
+// (its bytes and its edits): Undo after Save brings that state back exactly.
+function resetUndoAfterSave(tab, preSave) {
+  tab.undoStack = preSave && preSave.pdfBytes ? [preSave] : [];
+  tab.redoStack = [];
+  if (typeof updateUndoRedoButtons === 'function') updateUndoRedoButtons();
+}
+
+// ---------- digital signatures ----------
+// Saving rewrites the whole file, so every digital signature in it stops being valid.
+// Returns the names of the signed signature fields ([] when the PDF is not signed).
+async function signedFieldNames(tab) {
+  if (tab.sigCheckFor === tab.pdfBytes && tab.sigNames) return tab.sigNames;
+  let names = [];
+  try {
+    const bytes = tab.pdfBytes || await vra.readFile(tab.path);
+    const { PDFName, PDFDict } = PDFLib;
+    const doc = await loadPdfLib(bytes);
+    const form = doc.getForm();
+    for (const f of form.getFields()) {
+      const dict = f.acroField.dict;
+      const ft = f.acroField.getInheritableAttribute ? f.acroField.getInheritableAttribute(PDFName.of('FT')) : dict.get(PDFName.of('FT'));
+      if (ft !== PDFName.of('Sig')) continue;
+      const v = dict.get(PDFName.of('V'));
+      const val = v && doc.context.lookup(v);
+      if (val instanceof PDFDict) names.push(f.getName());
+    }
+  } catch (e) { names = []; }
+  tab.sigCheckFor = tab.pdfBytes; tab.sigNames = names;
+  return names;
+}
+
+async function askSignedSave(tab, names) {
+  const list = names.slice(0, 4).map(n => esc(n)).join(', ') + (names.length > 4 ? ' …' : '');
+  const p = showModal(`
+    <h2 id="dialog-title">This PDF is digitally signed</h2>
+    <p><strong>${esc(tab.name)}</strong> carries ${names.length === 1 ? 'a digital signature' : names.length + ' digital signatures'} (${list}).</p>
+    <p class="hint" style="text-align:left;margin:6px 0 0">Saving changes into this file makes the signature <strong>invalid</strong>: other programs will report that the document was changed after signing. Choose <strong>Save As copy</strong> to keep the signed original untouched.</p>
+    <div class="mbtns">
+      <button type="button" id="sig-cancel">Cancel</button>
+      <button type="button" id="sig-anyway" class="danger">Save anyway</button>
+      <button type="button" id="sig-copy" class="primary" autofocus>Save As copy…</button>
+    </div>
+  `);
+  setTimeout(() => {
+    $('#sig-copy').onclick = () => closeModal('copy');
+    $('#sig-anyway').onclick = () => closeModal('anyway');
+    $('#sig-cancel').onclick = () => closeModal('cancel');
+  }, 0);
+  return p;
+}
+
 async function saveDocument(targetTab) {
   const tab = targetTab || state.active; if (!tab) return false;
   const hasNewEdits = Object.values(tab.annots || {}).some(l => (l || []).some(a => !a.fromPdf));
@@ -1330,10 +1517,22 @@ async function saveDocument(targetTab) {
   if (tab.isConverted || !/\.pdf$/i.test(tab.path)) {
     return saveDocumentAs(false, tab);
   }
+  if (!tab.signatureOverwriteOk) {
+    const names = await signedFieldNames(tab);
+    if (names.length) {
+      const choice = await askSignedSave(tab, names);
+      if (choice === 'copy') return saveDocumentAs(false, tab);
+      if (choice !== 'anyway') return false;
+      tab.signatureOverwriteOk = true;
+    }
+  }
   try {
     toast('Saving PDF…', 30000);
-    const out = await buildAnnotatedPdf(tab);
-    const saved = await vra.saveDirect(tab.path, out);
+    const nRedacted = redactionPages(tab).length;
+    const preSave = typeof makeUndoEntry === 'function' ? makeUndoEntry(tab, true) : null;
+    const out = await buildAnnotatedPdf(tab);                 // plain bytes (kept for editing)
+    const toWrite = tab.lockToken ? await vra.relockPdf(tab.lockToken, out) : out;   // original password protection put back
+    const saved = await vra.saveDirect(tab.path, toWrite);
     if (saved) {
       const oldKey = tab.key;
       const newKey = tab.path + '|' + out.byteLength;
@@ -1344,8 +1543,9 @@ async function saveDocument(targetTab) {
       tab.initialAnnots = {};
       saveAnnots();
       await reloadTabBytes(tab, out);
+      resetUndoAfterSave(tab, preSave);
       markDirty(tab, false);
-      toast('Saved: ' + baseName(saved));
+      toast('Saved: ' + baseName(saved) + (nRedacted ? ` · ${nRedacted} redacted page(s) permanently erased and converted to images` : ''), nRedacted ? 6000 : 3200);
       return true;
     }
     $('#toast').hidden = true;
@@ -1357,10 +1557,14 @@ async function saveDocumentAs(flatten = false, targetTab) {
   const tab = targetTab || state.active; if (!tab) return false;
   try {
     toast(flatten ? 'Flattening & preparing PDF…' : 'Preparing PDF…', 30000);
+    const nRedacted = redactionPages(tab).length;
+    const signedBefore = await signedFieldNames(tab);
+    const preSave = !flatten && typeof makeUndoEntry === 'function' ? makeUndoEntry(tab, true) : null;
     const out = await buildAnnotatedPdf(tab, { flatten });
     const base = tab.name.replace(/\.[^/.]+$/, '');
     const def = flatten ? `${base} (flattened).pdf` : (tab.isConverted ? `${base}.pdf` : `${base} (edited).pdf`);
-    const saved = await vra.saveCopy(def, out, flatten ? 'Save Flattened PDF' : 'Save PDF As');
+    const toWrite = tab.lockToken ? await vra.relockPdf(tab.lockToken, out) : out;
+    const saved = await vra.saveCopy(def, toWrite, flatten ? 'Save Flattened PDF' : 'Save PDF As');
     if (saved) {
       if (!flatten) {
         // Restore original file's stored annotations so original remains untouched
@@ -1373,15 +1577,18 @@ async function saveDocumentAs(flatten = false, targetTab) {
         tab.name = baseName(saved);
         tab.key = saved + '|' + out.byteLength;
         tab.isConverted = false;
+        tab.signatureOverwriteOk = true;    // this copy is already a changed (no longer validly signed) file
         tab.pdfBytes = out;
         tab.annots = state.annots[tab.key] = {};
         tab.initialAnnots = {};
         saveAnnots();
         addRecent(saved);
         await reloadTabBytes(tab, out);
+        resetUndoAfterSave(tab, preSave);
         markDirty(tab, false);
       }
-      toast('Saved: ' + baseName(saved));
+      const sigNote = signedBefore.length ? ' · the copy’s digital signature is no longer valid (the original is unchanged)' : '';
+      toast('Saved: ' + baseName(saved) + (nRedacted ? ` · ${nRedacted} redacted page(s) permanently erased and converted to images` : '') + sigNote, (nRedacted || sigNote) ? 6000 : 3200);
       return true;
     }
     $('#toast').hidden = true;
@@ -1475,9 +1682,11 @@ async function showAbout() {
   showModal(`<div class="about"><img src="../../assets/logo.png" alt="Vidyasagar Academy">
     <h2 id="dialog-title">Eazy PDF Editor</h2><p>Version ${esc(v)}</p>
     <p><strong>Developed by:</strong><br>Prof. Dattaraj S. Vidyasagar &amp; Prof. Yash D. Vidyasagar</p>
-    <p><strong>Publisher:</strong> Vidyasagar Academy</p>
-    <p><a id="ab-link">www.vsa.edu.in</a> &nbsp;•&nbsp; <a id="ab-privacy">Privacy Policy</a></p>
-    <p>Free software under GNU GPL v3. Copyright © 2026 Vidyasagar Academy.<br>All rights reserved.</p>
+    <p><strong>Developed for:</strong> Vidyasagar Academy</p>
+    <p class="about-contact"><strong>Website:</strong> <a id="ab-link">vsa.edu.in/software</a><br>
+      <strong>Email:</strong> <a id="ab-mail">softinquiry@vsa.edu.in</a><br>
+      <a id="ab-privacy">Privacy Policy</a></p>
+    <p>Free software under GNU GPL v3. Copyright © 2026 Vidyasagar Academy.</p>
     <div class="keys">
       <b>Ctrl+O</b><span>Open a PDF</span>
       <b>Ctrl+S / Ctrl+Shift+A</b><span>Save / Save As PDF</span>
@@ -1494,8 +1703,9 @@ async function showAbout() {
     </div>
     <div class="mbtns"><button id="ab-close" class="primary">Close</button></div></div>`);
   setTimeout(() => {
-    $('#ab-link').onclick = () => vra.openExternal('https://www.vsa.edu.in');
-    $('#ab-privacy').onclick = () => vra.openExternal('https://github.com/dsvakola/Eazy-PDF-Editor/blob/main/PRIVACY-POLICY.md');
+    $('#ab-link').onclick = () => vra.openExternal('https://vsa.edu.in/software/');
+    $('#ab-mail').onclick = () => vra.openExternal('mailto:softinquiry@vsa.edu.in');
+    $('#ab-privacy').onclick = () => vra.openExternal('https://github.com/dsvakola/Eazy-PDF-Editor/blob/main/privacy-policy.md');
     $('#ab-close').onclick = () => closeModal();
   }, 0);
 }
@@ -1581,7 +1791,7 @@ async function doProtectAndSave(tab, opts) {
     toast('Preparing protected PDF…', 30000);
     const totalAnnots = Object.values(tab.annots).reduce((n, l) => n + l.length, 0);
     const baseBytes = totalAnnots > 0 ? await buildAnnotatedPdf(tab) : (tab.pdfBytes || await vra.readFile(tab.path));
-    const doc = await PDFLib.PDFDocument.load(baseBytes, { ignoreEncryption: true });
+    const doc = await loadPdfLib(baseBytes);
     const normalizedBytes = await doc.save({ useObjectStreams: false });
     const defaultName = tab.name.replace(/\.pdf$/i, '') + ' (protected).pdf';
     const saved = await vra.protectAndSave(defaultName, normalizedBytes, opts);

@@ -144,7 +144,7 @@ function relayout(tab, opts = {}) {
     tab.pagesEl.replaceChildren(...tab.recs.map(r => r.div));
   }
   // invalidate renders whose scale/rotation changed
-  const key = s.toFixed(4) + '|' + tab.rotation;
+  const key = s.toFixed(4) + '|' + tab.rotation + '|' + renderDpr();
   for (const rec of tab.recs) if (rec.key && rec.key !== key) releasePage(tab, rec);
   // tops
   tab.tops = tab.recs.map(r => r.div.isConnected ? r.div.offsetTop : 0);
@@ -203,7 +203,7 @@ function scheduleRender(tab) {
 
 function queueRender(tab, rec) {
   if (!rec) return;
-  const key = tab.scale.toFixed(4) + '|' + tab.rotation;
+  const key = tab.scale.toFixed(4) + '|' + tab.rotation + '|' + renderDpr();
   if (rec.key === key || rec.rendering) return;
   if (!renderQueue.some(q => q.rec === rec)) renderQueue.push({ tab, rec });
   pumpRenderQueue();
@@ -218,8 +218,30 @@ function pumpRenderQueue() {
   }
 }
 
+// ---------- sharpness on high-DPI screens ----------
+// A page is drawn with one canvas pixel per real screen pixel (Windows scaling up to 300% and more).
+// Only the memory a canvas may take limits it: pages that would need more than MAX_CANVAS_PIXELS
+// are drawn with a lower ratio, so they are slightly softer but never blank.
+const MAX_CANVAS_PIXELS = 36e6;
+const MAX_CANVAS_SIDE = 16000;
+function renderDpr() { return +(window.devicePixelRatio || 1).toFixed(2); }
+function canvasRatioFor(cssW, cssH) {
+  let ratio = Math.min(window.devicePixelRatio || 1, 4);
+  ratio = Math.min(ratio, Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, cssW * cssH)), MAX_CANVAS_SIDE / Math.max(1, cssW, cssH));
+  return Math.max(0.2, ratio);
+}
+// Screen scaling can change while the window is open (moved to another monitor, display settings).
+let lastDpr = renderDpr();
+window.addEventListener('resize', () => {
+  const now = renderDpr();
+  if (now === lastDpr) return;
+  lastDpr = now;
+  const t = state.active;
+  if (t) { relayout(t, { keepAnchor: true }); scheduleRender(t); if (typeof renderSidebar === 'function') renderSidebar(); }
+});
+
 async function renderPage(tab, rec) {
-  const key = tab.scale.toFixed(4) + '|' + tab.rotation;
+  const key = tab.scale.toFixed(4) + '|' + tab.rotation + '|' + renderDpr();
   if (rec.key === key) return;
   rec.rendering = true;
   const myToken = ++rec.token;
@@ -228,11 +250,12 @@ async function renderPage(tab, rec) {
     if (!rec.known) { applyPageSize(tab, rec, page); relayout(tab, { keepAnchor: true }); rec.rendering = false; return; }
     const scale = tab.scale;
     const viewport = page.getViewport({ scale, rotation: (page.rotate + tab.rotation) % 360 });
-    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const ratio = canvasRatioFor(viewport.width, viewport.height);
 
     const canvas = document.createElement('canvas');
-    canvas.width = Math.floor(viewport.width * ratio); canvas.height = Math.floor(viewport.height * ratio);
-    canvas.style.width = Math.floor(viewport.width) + 'px'; canvas.style.height = Math.floor(viewport.height) + 'px';
+    canvas.width = Math.max(1, Math.round(viewport.width * ratio)); canvas.height = Math.max(1, Math.round(viewport.height * ratio));
+    // CSS size = whole device pixels, so the picture is never resampled by the screen (sharp at 125%...300%)
+    canvas.style.width = (canvas.width / ratio) + 'px'; canvas.style.height = (canvas.height / ratio) + 'px';
     const ctx = canvas.getContext('2d', { alpha: false });
     const task = page.render({ canvasContext: ctx, viewport, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : null });
     rec.task = task;
@@ -248,8 +271,8 @@ async function renderPage(tab, rec) {
     const annotDiv = document.createElement('div'); annotDiv.className = 'annotLayer';
     const noteDiv = document.createElement('div'); noteDiv.className = 'noteLayer';
     rec.div.replaceChildren(canvas, annotDiv, textDiv, noteDiv);
-    const tl = pdfjsLib.renderTextLayer({ textContentSource: textContent, container: textDiv, viewport, textDivs: [] });
-    await tl.promise;
+    const tl = new pdfjsLib.TextLayer({ textContentSource: textContent, container: textDiv, viewport });
+    await tl.render();
     if (myToken !== rec.token) return;
 
     rec.canvas = canvas; rec.textDiv = textDiv; rec.annotDiv = annotDiv; rec.noteDiv = noteDiv; rec.viewport = viewport;
@@ -278,7 +301,7 @@ function releaseAllPages(tab) { tab.recs.forEach(r => releasePage(tab, r)); rend
 
 // Wait until a page is drawn (used by search / annotations)
 function ensureRendered(tab, rec) {
-  const key = () => tab.scale.toFixed(4) + '|' + tab.rotation;
+  const key = () => tab.scale.toFixed(4) + '|' + tab.rotation + '|' + renderDpr();
   if (rec.key === key()) return Promise.resolve();
   return new Promise(res => {
     const prev = rec.onRendered;

@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Eazy PDF Editor</title>
 <link rel="stylesheet" href="lib/pdf_viewer.css">
 <link rel="stylesheet" href="style.css">
@@ -82,7 +83,7 @@
         <div class="menu-action" id="ma-tool-select"><span>Select &amp; Edit Objects</span><kbd>V</kbd></div>
         <div class="menu-action" id="ma-tool-text"><span>✎ Add / Edit Text Box</span><kbd>T</kbd></div>
         <div class="menu-action" id="ma-tool-draw"><span>✍ Freehand Pen / Marker</span><kbd>P</kbd></div>
-        <div class="menu-action" id="ma-tool-whiteout"><span>⬜ Whiteout / Redact Box</span><kbd>W</kbd></div>
+        <div class="menu-action" id="ma-tool-whiteout"><span>⬜ Whiteout / Redact</span><kbd>W</kbd></div>
         <div class="menu-action" id="ma-tool-shape"><span>▭ Draw Shapes &amp; Arrows</span></div>
         <div class="menu-action" id="ma-tool-stamp"><span>🏷️ Add Stamp…</span></div>
         <div class="menu-action" id="ma-tool-sign"><span>✒️ Fill &amp; Sign (Signature)…</span></div>
@@ -163,7 +164,7 @@
     <button id="btn-redo" class="tb" title="Redo edit (Ctrl+Y)"></button>
     <button id="btn-text" class="tb" title="Add / Edit Text Box (T)"></button>
     <button id="btn-draw" class="tb" title="Freehand Pen / Marker (P)"></button>
-    <button id="btn-whiteout" class="tb" title="Whiteout / Redact Box (W)"></button>
+    <button id="btn-whiteout" class="tb" title="Whiteout (cover) / Redact (permanent) (W)"></button>
     <button id="btn-shape" class="tb" title="Shapes: Rectangle, Ellipse, Line, Arrow"></button>
     <button id="btn-sign" class="tb" title="Fill &amp; Sign (Add Signature)"></button>
     <button id="btn-image" class="tb" title="Insert Image onto PDF"></button>
@@ -192,8 +193,8 @@
     <div id="ed-whiteout-wrap" class="ed-group" hidden>
       <label for="ed-white-kind">Mode:</label>
       <select id="ed-white-kind">
-        <option value="whiteout">Whiteout (White)</option>
-        <option value="redact">Black Redact</option>
+        <option value="whiteout">Whiteout (cover only)</option>
+        <option value="redact">Redact (permanent)</option>
       </select>
     </div>
     <div id="ed-shape-wrap" class="ed-group" hidden>
@@ -287,13 +288,6 @@
     </div>
   </div>
 
-  <!-- Status Bar -->
-  <div id="statusbar" hidden>
-    <span id="sb-left"></span>
-    <span id="sb-mid"></span>
-    <span id="sb-right"></span>
-  </div>
-
   <!-- Converter Studio View -->
   <div id="converter-view" hidden>
     <div class="conv-container">
@@ -368,6 +362,8 @@
               </label>
             </div>
           </div>
+
+          <p id="conv-retain-note" class="hint" style="text-align:left;margin:0 0 8px">Quality, resolution, colour mode and contrast are available when “Retain original compression” is switched off.</p>
 
           <div class="conv-setting-row">
             <div class="conv-setting-label">
@@ -704,10 +700,10 @@
           <div class="conv-setting-row">
             <div class="conv-setting-label">
               <strong>Streamline PDF Structure</strong>
-              <small>Strip duplicate fonts, redundant color spaces, and unused objects.</small>
+              <small>Removes objects nothing refers to and packs the file structure into compressed streams (not used together with password protection).</small>
             </div>
             <div class="conv-setting-ctrl">
-              <label class="conv-chk-label"><input type="checkbox" id="conv-opt-strip-unused" checked> Remove unused objects &amp; metadata</label>
+              <label class="conv-chk-label"><input type="checkbox" id="conv-opt-strip-unused" checked> Remove unused objects &amp; compact the file</label>
             </div>
           </div>
 
@@ -743,6 +739,12 @@
       </div>
     </div>
   </div>
+  <!-- Status Bar: left = live messages, middle = document info, right = publisher and version -->
+  <div id="statusbar">
+    <span id="sb-msg" role="status" aria-live="polite">Ready</span>
+    <span id="sb-info"></span>
+    <span id="sb-brand">Vidyasagar Academy | v</span>
+  </div>
 </div>
 
 <div id="dropzone" hidden><div>Drop PDF or Document files to open</div></div>
@@ -760,7 +762,7 @@
   <button id="selpop-ul" class="pbtn" title="Underline">U</button>
   <button id="selpop-strike" class="pbtn" title="Strikethrough">S</button>
   <button id="selpop-note" class="pbtn" title="Add note">Note</button>
-  <button id="selpop-redact" class="pbtn" title="Redact selected text">Redact</button>
+  <button id="selpop-redact" class="pbtn" title="Permanently redact selected text (removed from the file when you save)">Redact</button>
 </div>
 
 <!-- Native Modal Dialog -->
@@ -770,14 +772,17 @@
 
 <div id="printContainer"></div>
 
-<script src="lib/pdf.min.js"></script>
-<script src="lib/pdf-lib.min.js"></script>
-<script src="core.js"></script>
-<script src="viewer.js"></script>
-<script src="features.js"></script>
-<script src="editor.js"></script>
-<script src="converter.js"></script>
-<script src="menubar.js"></script>
-<script src="ui.js"></script>
+<script type="module" src="pdfjs-init.mjs"></script>
+<script defer src="lib/pdf-lib.min.js"></script>
+<script defer src="lib/regenerator-runtime.js"></script>
+<script defer src="lib/fontkit.umd.min.js"></script>
+<script defer src="pdf-text.js"></script>
+<script defer src="core.js"></script>
+<script defer src="viewer.js"></script>
+<script defer src="features.js"></script>
+<script defer src="editor.js"></script>
+<script defer src="converter.js"></script>
+<script defer src="menubar.js"></script>
+<script defer src="ui.js"></script>
 </body>
 </html>

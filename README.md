@@ -32,13 +32,15 @@
 
 ### 4. 🛡️ 100% Offline & Private
 - Completely offline local processing. Zero telemetry, zero analytics, zero network uploads.
-- Read our [Privacy Policy](PRIVACY-POLICY.md).
+- Read our [Privacy Policy](privacy-policy.md).
 
 ---
 
 ## 💻 Developers & Publisher
 - **Developers**: Prof. Dattaraj S. Vidyasagar & Prof. Yash D. Vidyasagar
-- **Publisher**: Vidyasagar Academy ([www.vsa.edu.in](https://www.vsa.edu.in))
+- **Developed for**: Vidyasagar Academy
+- **Website**: [https://vsa.edu.in/software/](https://vsa.edu.in/software/)
+- **Email**: [softinquiry@vsa.edu.in](mailto:softinquiry@vsa.edu.in)
 - **License**: GNU General Public License v3.0 ([LICENSE.txt](LICENSE.txt))
 
 ---
@@ -46,19 +48,20 @@
 ## 🛠️ Build from Source
 
 Requirements:
-- [Node.js](https://nodejs.org) (LTS)
-- [pnpm](https://pnpm.io) (`npm install -g pnpm`)
+- [Node.js](https://nodejs.org) (LTS), used only by the build tools
+- [pnpm](https://pnpm.io/installation)
 
 ```powershell
-# 1. Install dependencies
-pnpm install
-
-# 2. Run in development mode
-pnpm start
-
-# 3. Build standalone Portable (.exe) and Setup Installer (.exe)
-pnpm run dist
+pnpm install      # install dependencies
+pnpm start        # run in development mode
 ```
-Output executables will be generated in `release/`:
-- `Eazy PDF Editor Portable 2.1.0.exe`
-- `Eazy PDF Editor Setup 2.1.0.exe`
+
+To build, double-click `BUILD-INSTALLER.bat`. It runs `pnpm install` and the build, then places exactly two files in the `Release` folder:
+- `EazyPDFEditor_<version>_Setup.exe` (installer)
+- `EazyPDFEditor_<version>_Portable.exe` (runs without installation)
+
+---
+
+## Third-party fonts
+
+Noto Sans and Noto Sans Devanagari (SIL Open Font License 1.1) are bundled so that Marathi, Hindi and other non-Latin text is saved correctly in PDFs. The licence text is in `src/renderer/fonts/OFL.txt`.

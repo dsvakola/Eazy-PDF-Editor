@@ -11,120 +11,240 @@ const converterState = {
 
 let convIdCounter = 1;
 
-// ── Image Helper: Convert WebP/BMP/GIF/other formats to PNG bytes ─────────────
-async function imageToPngBytes(uint8Array, mime) {
-  const blob = new Blob([uint8Array], { type: mime || 'image/png' });
-  const url = URL.createObjectURL(blob);
-  try {
-    const img = await new Promise((resolve, reject) => {
-      const i = new Image();
-      i.onload = () => resolve(i);
-      i.onerror = reject;
-      i.src = url;
-    });
-    const canvas = document.createElement('canvas');
-    canvas.width = img.naturalWidth || img.width;
-    canvas.height = img.naturalHeight || img.height;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(img, 0, 0);
-    const pngBlob = await new Promise(res => canvas.toBlob(res, 'image/png'));
-    const buf = await pngBlob.arrayBuffer();
-    return new Uint8Array(buf);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+// The Excel options in force; a spreadsheet is converted again when they change.
+function excelOptionSignature() {
+  return [$('#conv-xl-sheets')?.value || 'all', $('#conv-xl-gridlines')?.checked !== false, $('#conv-xl-fit')?.value || 'fit-width'].join('|');
 }
 
-// ── Image Quality, DPI Downsampling & Color Mode Processing ──────────────────
-async function processImageWithOptions(bytes, ext, { qualityLevel = 8, dpi = 300, colorMode = 'color', retainOriginal = false, autocontrast = false }) {
-  if (retainOriginal) {
-    return { bytes, ext };
+// ── Image helpers ────────────────────────────────────────────────────────────
+// What a file really is is decided by its first bytes, not by its extension.
+function sniffImageType(b) {
+  if (!b || b.length < 12) return null;
+  if (b[0] === 0xFF && b[1] === 0xD8) return 'jpg';
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) return 'png';
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return 'gif';
+  if (b[0] === 0x42 && b[1] === 0x4D) return 'bmp';
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'webp';
+  const head = new TextDecoder('utf-8').decode(b.subarray(0, Math.min(b.length, 2048)));
+  if (/<svg[\s>]/i.test(head)) return 'svg';
+  return null;
+}
+const IMG_MIME = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml' };
+const mimeForExt = (ext) => IMG_MIME[ext === 'jpeg' ? 'jpg' : ext] || 'image/jpeg';
+
+// EXIF orientation (1-8) of a JPEG; 1 when there is none. Phones store photos "sideways"
+// plus this tag; viewers turn them upright, so we must too.
+function readExifOrientation(b) {
+  try {
+    let i = 2;
+    while (i + 4 < b.length) {
+      if (b[i] !== 0xFF) { i++; continue; }
+      const marker = b[i + 1];
+      if (marker === 0xDA || marker === 0xD9) break;
+      const len = (b[i + 2] << 8) | b[i + 3];
+      if (marker === 0xE1 && b[i + 4] === 0x45 && b[i + 5] === 0x78 && b[i + 6] === 0x69 && b[i + 7] === 0x66) {
+        const t = i + 10;                                   // start of the TIFF header
+        const le = b[t] === 0x49;
+        const u16 = (o) => le ? (b[o] | (b[o + 1] << 8)) : ((b[o] << 8) | b[o + 1]);
+        const u32 = (o) => le ? (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0 : ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+        const ifd = t + u32(t + 4);
+        const n = u16(ifd);
+        for (let k = 0; k < n; k++) {
+          const e = ifd + 2 + k * 12;
+          if (u16(e) === 0x0112) { const v = u16(e + 8); return v >= 1 && v <= 8 ? v : 1; }
+        }
+        return 1;
+      }
+      i += 2 + len;
+    }
+  } catch (e) { /* damaged EXIF: treat as upright */ }
+  return 1;
+}
+
+function svgIntrinsicSize(bytes) {
+  const text = new TextDecoder('utf-8').decode(bytes.subarray(0, Math.min(bytes.length, 4096)));
+  const tag = (text.match(/<svg[^>]*>/i) || [''])[0];
+  const num = (name) => { const m = tag.match(new RegExp('\\s' + name + '\\s*=\\s*["\']\\s*([\\d.]+)\\s*(px|pt)?', 'i')); return m ? parseFloat(m[1]) * (m[2] === 'pt' ? 96 / 72 : 1) : 0; };
+  let w = num('width'), h = num('height');
+  if (!w || !h) {
+    const vb = tag.match(/viewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i);
+    if (vb) { w = parseFloat(vb[1]); h = parseFloat(vb[2]); }
   }
+  return (w > 0 && h > 0) ? { w, h } : { w: 1000, h: 1000 };
+}
 
-  // Quality 1..10 maps to JPEG encoder quality 0.22..0.98
-  const qMap = { 1: 0.22, 2: 0.32, 3: 0.42, 4: 0.52, 5: 0.62, 6: 0.72, 7: 0.80, 8: 0.88, 9: 0.94, 10: 0.98 };
-  const quality = qMap[qualityLevel] || 0.88;
-
-  return new Promise((resolve) => {
-    const mime = ext === 'png' ? 'image/png' : ext === 'svg' ? 'image/svg+xml' : 'image/jpeg';
-    const blob = new Blob([bytes], { type: mime });
+function loadImageElement(bytes, mime) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  return new Promise((resolve, reject) => {
     const img = new Image();
-    const url = URL.createObjectURL(blob);
-
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      let w = img.naturalWidth || img.width;
-      let h = img.naturalHeight || img.height;
-
-      // Downsample if image resolution exceeds target DPI on A4 dimensions (8.27in x 11.69in)
-      const maxW = Math.round(8.27 * dpi);
-      const maxH = Math.round(11.69 * dpi);
-      if (w > maxW || h > maxH) {
-        const ratio = Math.min(maxW / w, maxH / h);
-        w = Math.max(1, Math.round(w * ratio));
-        h = Math.max(1, Math.round(h * ratio));
-      }
-
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, w, h);
-      ctx.drawImage(img, 0, 0, w, h);
-
-      // Color / Grayscale / Monochrome filter
-      if (colorMode === 'gray' || colorMode === 'mono') {
-        const imgData = ctx.getImageData(0, 0, w, h);
-        const d = imgData.data;
-        const isMono = colorMode === 'mono';
-        for (let i = 0; i < d.length; i += 4) {
-          const lum = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
-          const val = isMono ? (lum >= 128 ? 255 : 0) : lum;
-          d[i] = val;
-          d[i + 1] = val;
-          d[i + 2] = val;
-        }
-        ctx.putImageData(imgData, 0, 0);
-      }
-
-      // Auto-contrast enhancement for scanned pages / faint text
-      if (autocontrast) {
-        const imgData = ctx.getImageData(0, 0, w, h);
-        const d = imgData.data;
-        let minLum = 255, maxLum = 0;
-        for (let i = 0; i < d.length; i += 4) {
-          const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-          if (lum < minLum) minLum = lum;
-          if (lum > maxLum) maxLum = lum;
-        }
-        if (maxLum > minLum && (minLum > 10 || maxLum < 245)) {
-          const factor = 255 / (maxLum - minLum);
-          for (let i = 0; i < d.length; i += 4) {
-            d[i] = Math.min(255, Math.max(0, (d[i] - minLum) * factor));
-            d[i + 1] = Math.min(255, Math.max(0, (d[i + 1] - minLum) * factor));
-            d[i + 2] = Math.min(255, Math.max(0, (d[i + 2] - minLum) * factor));
-          }
-          ctx.putImageData(imgData, 0, 0);
-        }
-      }
-
-      canvas.toBlob((resBlob) => {
-        if (!resBlob) { resolve({ bytes, ext }); return; }
-        const reader = new FileReader();
-        reader.onload = () => resolve({ bytes: new Uint8Array(reader.result), ext: 'jpeg' });
-        reader.readAsArrayBuffer(resBlob);
-      }, 'image/jpeg', quality);
-    };
-
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve({ bytes, ext });
-    };
-
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('This image could not be read (it may be damaged or in an unsupported variant).')); };
     img.src = url;
   });
 }
+
+const MAX_IMAGE_PIXELS = 60e6;   // keeps one canvas inside what the graphics driver allows
+
+// Draws any browser-readable image (WebP, BMP, GIF, SVG, odd JPEGs) onto a canvas.
+// The browser already turns JPEGs upright (EXIF), so the result has orientation 1.
+async function decodeToCanvas(bytes, type, { whiteBackground = false, maxSide = 0 } = {}) {
+  const img = await loadImageElement(bytes, IMG_MIME[type] || 'image/png');
+  let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+  if (type === 'svg') {
+    // Vector pictures are drawn large enough to stay sharp when printed.
+    const sz = svgIntrinsicSize(bytes);
+    const k = Math.max(1, 2400 / Math.max(sz.w, sz.h));
+    w = Math.round(sz.w * k); h = Math.round(sz.h * k);
+  }
+  if (maxSide && Math.max(w, h) > maxSide) { const k = maxSide / Math.max(w, h); w = Math.round(w * k); h = Math.round(h * k); }
+  if (w * h > MAX_IMAGE_PIXELS) { const k = Math.sqrt(MAX_IMAGE_PIXELS / (w * h)); w = Math.floor(w * k); h = Math.floor(h * k); }
+  w = Math.max(1, w); h = Math.max(1, h);
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (whiteBackground) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h); }
+  ctx.drawImage(img, 0, 0, w, h);
+  return { canvas, ctx, w, h };
+}
+
+async function imageToPngBytes(bytes, type) {
+  const { canvas } = await decodeToCanvas(bytes, type);
+  const blob = await new Promise((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error('Could not convert the image.'))), 'image/png'));
+  canvas.width = canvas.height = 0;
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+// ── Colour mode and auto-contrast on a canvas (images and rendered PDF pages) ──
+function applyColorAndContrast(ctx, w, h, { colorMode = 'color', autocontrast = false } = {}) {
+  if (colorMode === 'color' && !autocontrast) return;
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  if (autocontrast) {
+    let minLum = 255, maxLum = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      if (lum < minLum) minLum = lum;
+      if (lum > maxLum) maxLum = lum;
+    }
+    if (maxLum > minLum && (minLum > 10 || maxLum < 245)) {
+      const f = 255 / (maxLum - minLum);
+      for (let i = 0; i < d.length; i += 4) {
+        d[i] = Math.min(255, Math.max(0, (d[i] - minLum) * f));
+        d[i + 1] = Math.min(255, Math.max(0, (d[i + 1] - minLum) * f));
+        d[i + 2] = Math.min(255, Math.max(0, (d[i + 2] - minLum) * f));
+      }
+    }
+  }
+  if (colorMode === 'gray' || colorMode === 'mono') {
+    const mono = colorMode === 'mono';
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+      const v = mono ? (lum >= 128 ? 255 : 0) : lum;
+      d[i] = d[i + 1] = d[i + 2] = v;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+const QUALITY_MAP = { 1: 0.22, 2: 0.32, 3: 0.42, 4: 0.52, 5: 0.62, 6: 0.72, 7: 0.80, 8: 0.88, 9: 0.94, 10: 0.98 };
+
+// ── Image Quality, DPI Downsampling & Color Mode Processing (when not "retain original") ──
+// Returns { bytes, kind: 'jpg' } (upright, EXIF already applied by the browser).
+async function recompressImage(bytes, type, { qualityLevel = 8, dpi = 300, colorMode = 'color', autocontrast = false }) {
+  const first = await loadImageElement(bytes, IMG_MIME[type] || 'image/jpeg');
+  let w = first.naturalWidth || first.width, h = first.naturalHeight || first.height;
+  let maxSide = 0;
+  if (type !== 'svg') {
+    // Downsample if the resolution exceeds the target dpi on an A4 page (8.27 x 11.69 in)
+    const maxW = Math.round(8.27 * dpi), maxH = Math.round(11.69 * dpi);
+    if (w > maxW || h > maxH) maxSide = Math.round(Math.max(w * Math.min(maxW / w, maxH / h), h * Math.min(maxW / w, maxH / h)));
+  } else maxSide = Math.round(11.69 * dpi);
+  const { canvas, ctx, w: cw, h: ch } = await decodeToCanvas(bytes, type, { whiteBackground: true, maxSide });
+  applyColorAndContrast(ctx, cw, ch, { colorMode, autocontrast });
+  const blob = await new Promise((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error('Could not compress the image.'))), 'image/jpeg', QUALITY_MAP[qualityLevel] || 0.88));
+  canvas.width = canvas.height = 0;
+  return { bytes: new Uint8Array(await blob.arrayBuffer()), kind: 'jpg' };
+}
+
+// Embeds an image in the output PDF and tells how it must be turned to look upright.
+// Returns { img: PDFImage, orient: EXIF orientation 1-8 of the stored pixels }.
+async function embedImageItem(outDoc, item, o) {
+  const type = item.imgType || 'jpg';
+  if (!o.retainOriginal) {
+    try {
+      const r = await recompressImage(item.bytes, type, o);
+      return { img: await outDoc.embedJpg(r.bytes), orient: 1 };
+    } catch (e) { console.warn('Image recompression skipped:', e); }
+  }
+  // "Retain original": JPEG and PNG go in untouched (JPEG keeps its EXIF turn, applied by orient).
+  if (type === 'jpg') {
+    try { return { img: await outDoc.embedJpg(item.bytes), orient: readExifOrientation(item.bytes) }; } catch (e) { /* e.g. 12-bit JPEG: converted below */ }
+  } else if (type === 'png') {
+    try { return { img: await outDoc.embedPng(item.bytes), orient: 1 }; } catch (e) { /* unusual PNG: converted below */ }
+  }
+  // WebP, BMP, GIF, SVG (and anything above that PDF cannot hold) are converted to PNG first.
+  const png = await imageToPngBytes(item.bytes, type === 'jpg' || type === 'png' ? type : type);
+  return { img: await outDoc.embedPng(png), orient: 1 };
+}
+
+// ── Placing an image with EXIF turn + the user's rotation ────────────────────
+// Affine maps of the unit square (u,v with v pointing up): stored pixels -> upright picture.
+// [a, b, c, d, e, f]  with  X = a*u + c*v + e ,  Y = b*u + d*v + f
+const EXIF_MATRIX = {
+  1: [1, 0, 0, 1, 0, 0], 2: [-1, 0, 0, 1, 1, 0], 3: [-1, 0, 0, -1, 1, 1], 4: [1, 0, 0, -1, 0, 1],
+  5: [0, -1, -1, 0, 1, 1], 6: [0, -1, 1, 0, 0, 1], 7: [0, 1, 1, 0, 0, 0], 8: [0, 1, -1, 0, 1, 0],
+};
+const ROT_MATRIX = { 0: EXIF_MATRIX[1], 90: EXIF_MATRIX[6], 180: EXIF_MATRIX[3], 270: EXIF_MATRIX[8] };   // clockwise
+function composeAffine(m2, m1) {        // apply m1 first, then m2
+  const [a1, b1, c1, d1, e1, f1] = m1, [a2, b2, c2, d2, e2, f2] = m2;
+  return [a2 * a1 + c2 * b1, b2 * a1 + d2 * b1, a2 * c1 + c2 * d1, b2 * c1 + d2 * d1, a2 * e1 + c2 * f1 + e2, b2 * e1 + d2 * f1 + f2];
+}
+const imageTurn = (orient, rotation) => composeAffine(ROT_MATRIX[((rotation % 360) + 360) % 360 || 0], EXIF_MATRIX[orient] || EXIF_MATRIX[1]);
+
+// Size of the picture as it is seen (axes swap for quarter turns).
+function uprightSize(img, turn) { return turn[0] === 0 ? { w: img.height, h: img.width } : { w: img.width, h: img.height }; }
+
+// Draw the (turned) image so that it fills the box x,y,w,h; clip = cut off what sticks out.
+function drawTurnedImage(page, img, turn, box, { clip = false } = {}) {
+  const { pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject, rectangle, clip: clipOp, endPath } = PDFLib;
+  const name = page.node.newXObject('Image', img.ref);
+  const [a, b, c, d, e, f] = turn;
+  const ops = [pushGraphicsState()];
+  if (clip) ops.push(rectangle(box.cx, box.cy, box.cw, box.ch), clipOp(), endPath());
+  ops.push(concatTransformationMatrix(box.w * a, box.h * b, box.w * c, box.h * d, box.x + box.w * e, box.y + box.h * f), drawObject(name), popGraphicsState());
+  page.pushOperators(...ops);
+}
+
+// ── Paper size, orientation, margin and fit for one piece of content ─────────
+const PAGE_SIZES = { a4: [595.28, 841.89], letter: [612.0, 792.0], legal: [612.0, 1008.0], a3: [841.89, 1190.55], a5: [419.53, 595.28] };
+const MM = 72 / 25.4;
+function computeLayout(sw, sh, o, fit = 'contain') {
+  const m = (o.layoutMargin || 0) * MM;
+  let pw, ph;
+  if (o.layoutSize === 'original') {
+    pw = sw; ph = sh;
+    if ((o.layoutOrient === 'portrait' && pw > ph) || (o.layoutOrient === 'landscape' && pw < ph)) [pw, ph] = [ph, pw];
+  } else {
+    const [a, b] = PAGE_SIZES[o.layoutSize] || PAGE_SIZES.a4;
+    const land = o.layoutOrient === 'landscape' || (o.layoutOrient === 'auto' && sw > sh);
+    pw = land ? Math.max(a, b) : Math.min(a, b); ph = land ? Math.min(a, b) : Math.max(a, b);
+  }
+  const aw = Math.max(10, pw - 2 * m), ah = Math.max(10, ph - 2 * m);
+  let w, h;
+  if (fit === 'natural') { w = sw; h = sh; }
+  else { const k = fit === 'cover' ? Math.max(aw / sw, ah / sh) : Math.min(aw / sw, ah / sh); w = sw * k; h = sh * k; }
+  return { pageW: pw, pageH: ph, x: m + (aw - w) / 2, y: m + (ah - h) / 2, w, h, cx: m, cy: m, cw: aw, ch: ah, clip: fit === 'cover' };
+}
+
+function drawImageBorder(page, x, y, w, h, kind) {
+  const { rgb } = PDFLib;
+  if (kind === 'thin') page.drawRectangle({ x, y, width: w, height: h, borderColor: rgb(0.5, 0.5, 0.5), borderWidth: 1 });
+  else if (kind === 'medium') page.drawRectangle({ x, y, width: w, height: h, borderColor: rgb(0.2, 0.2, 0.2), borderWidth: 2 });
+  else if (kind === 'frame') page.drawRectangle({ x: Math.max(2, x - 3), y: Math.max(2, y - 3), width: w + 6, height: h + 6, borderColor: rgb(0.15, 0.15, 0.15), borderWidth: 2.5 });
+}
+
+// Grid shapes for "images per page": [columns, rows, landscape page?]
+const GRID_SHAPES = { '2v': [1, 2, false], '2h': [2, 1, true], '4': [2, 2, false], '6': [2, 3, false], '9': [3, 3, false] };
 
 // ── Parse page range string (e.g. "1-5, 8, 10-end" or "all") ──────────────────
 function parsePageRange(rangeStr, totalPages) {
@@ -176,10 +296,17 @@ async function addFilesToConverter(filePaths) {
         toast(`Converting ${name} to PDF…`, 60000);
         const xlSheets = $('#conv-xl-sheets')?.value || 'all';
         const xlGrid = $('#conv-xl-gridlines')?.checked !== false;
-        bytes = await vra.convertToPdf(p, { excelSheets: xlSheets, excelGridlines: xlGrid });
+        const xlFit = $('#conv-xl-fit')?.value || 'fit-width';
+        bytes = await vra.convertToPdf(p, { excelSheets: xlSheets, excelGridlines: xlGrid, excelFit: xlFit });
         $('#toast').hidden = true;
       } else {
-        bytes = await vra.readFile(p);
+        if (isPdf) {
+          const r = await readPdfUnlocked(p);
+          if (!r) continue;        // password box cancelled: this file is skipped
+          bytes = r.bytes;
+        } else {
+          bytes = await vra.readFile(p);
+        }
       }
 
       const item = {
@@ -195,14 +322,21 @@ async function addFilesToConverter(filePaths) {
         rotation: 0,
         pageRange: 'all',
         thumbUrl: null,
+        imgType: null,
+        convSig: null,
       };
+      if (isImg) {
+        item.imgType = sniffImageType(bytes) || (ext === 'jpeg' ? 'jpg' : ext);
+        item.ext = item.imgType;
+      }
+      if (fileType === 'excel') item.convSig = excelOptionSignature();
 
       if (isPdf || !isImg) {
         try {
-          const doc = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
+          const doc = await loadPdfLib(bytes);
           item.pageCount = doc.getPageCount();
           // Render quick thumbnail of first page via PDF.js
-          const pdfjsTask = pdfjsLib.getDocument({ data: bytes.slice(0) });
+          const pdfjsTask = pdfLoad({ data: bytes.slice(0) });
           const pdfDoc = await pdfjsTask.promise;
           const page = await pdfDoc.getPage(1);
           const vp = page.getViewport({ scale: 0.35 });
@@ -215,8 +349,7 @@ async function addFilesToConverter(filePaths) {
           console.warn('Document inspection thumbnail fallback:', e);
         }
       } else if (isImg) {
-        const mime = ext === 'png' ? 'image/png' : ext === 'svg' ? 'image/svg+xml' : 'image/jpeg';
-        const blob = new Blob([bytes], { type: mime });
+        const blob = new Blob([bytes], { type: IMG_MIME[item.imgType] || mimeForExt(ext) });
         item.thumbUrl = URL.createObjectURL(blob);
       }
 
@@ -379,6 +512,23 @@ function initConverterOptionTabs() {
     };
   });
 
+  // Quality, resolution, colour mode and contrast re-compress the content. With "Retain original"
+  // the content is copied untouched, so those controls are switched off to say so clearly.
+  const retain = $('#conv-opt-retain-orig');
+  const dependent = ['#conv-opt-quality', '#conv-opt-dpi', '#conv-opt-colormode', '#conv-opt-autocontrast'];
+  const syncRetain = () => {
+    const on = !!(retain && retain.checked);
+    dependent.forEach(sel => {
+      const el = $(sel); if (!el) return;
+      el.disabled = on;
+      const row = el.closest('.conv-setting-row');
+      if (row) row.classList.toggle('conv-row-off', on);
+    });
+    const note = $('#conv-retain-note');
+    if (note) note.hidden = !on;
+  };
+  if (retain) { retain.onchange = syncRetain; syncRetain(); }
+
   // Password checkbox toggle
   const chk = $('#conv-pt-open-chk');
   const wrap = $('#conv-pt-open-wrap');
@@ -432,6 +582,9 @@ async function runConversion() {
     // Optimization options
     const autocontrast = $('#conv-opt-autocontrast')?.checked || false;
     const stripUnused = $('#conv-opt-strip-unused')?.checked !== false;
+    const fastWebView = $('#conv-opt-fastweb')?.checked !== false;
+    const initialZoom = $('#conv-view-zoom')?.value || 'fit-width';
+    const perPage = $('#conv-img-perpage')?.value || '1';
 
     // Layout options
     const layoutSize = $('#conv-opt-size')?.value || 'original'; // original | a4 | letter | legal | a3 | a5
@@ -467,197 +620,144 @@ async function runConversion() {
     const lockModifying = $('#conv-pt-modify')?.checked || false;
     const hasProtection = usePassword || lockPrinting || lockCopying || lockModifying;
 
-    // Standard paper dimensions in points (72 pt/in)
-    const PAGE_SIZES = {
-      a4: [595.28, 841.89],
-      letter: [612.0, 792.0],
-      legal: [612.0, 1008.0],
-      a3: [841.89, 1190.55],
-      a5: [419.53, 595.28],
-    };
+    // Everything the page-building code needs to know, in one place.
+    const o = { retainOriginal, qualityLevel, dpi, colorMode, autocontrast, layoutSize, layoutOrient, layoutMargin, imgFit, imgBorder };
+    // Layout settings that leave PDF pages exactly as they are: pages are copied bit for bit.
+    const nativePdfLayout = layoutSize === 'original' && layoutOrient === 'auto' && !(layoutMargin > 0);
 
     // Create the master output PDF document
     const outDoc = await PDFLib.PDFDocument.create();
+    const firstPages = [];     // first page of every source document, for the initial-view setting
 
+    // Spreadsheets are converted again with the options that are set now (they may have changed since the file was added).
+    const xlSig = excelOptionSignature();
+    for (const item of files) {
+      if (item.type === 'excel' && item.convSig !== xlSig) {
+        setProgress(8, `Converting ${item.name} again with the new Excel options…`);
+        item.bytes = await vra.convertToPdf(item.path, {
+          excelSheets: $('#conv-xl-sheets')?.value || 'all',
+          excelGridlines: $('#conv-xl-gridlines')?.checked !== false,
+          excelFit: $('#conv-xl-fit')?.value || 'fit-width',
+        });
+        item.convSig = xlSig;
+      }
+    }
+
+    // Copy or place the chosen pages of a PDF-like source.
+    const addPdfSource = async (item) => {
+      const srcDoc = await loadPdfLib(item.bytes);
+      const pageIndices = parsePageRange(item.pageRange, srcDoc.getPageCount());
+      if (retainOriginal && nativePdfLayout) {
+        // ── 100% lossless vector copy ──
+        const copied = await outDoc.copyPages(srcDoc, pageIndices);
+        for (const page of copied) {
+          if (item.rotation) page.setRotation(PDFLib.degrees((page.getRotation().angle + item.rotation) % 360));
+          outDoc.addPage(page);
+          if (!firstPages.length) firstPages.push(page);
+        }
+        return;
+      }
+      if (retainOriginal) {
+        // ── Lossless, but placed on the chosen paper size / orientation / margin ──
+        const srcPages = pageIndices.map(i => srcDoc.getPage(i));
+        const boxes = srcPages.map(pg => { const c = pg.getCropBox(); return { left: c.x, bottom: c.y, right: c.x + c.width, top: c.y + c.height }; });
+        const embedded = await outDoc.embedPages(srcPages, boxes);
+        embedded.forEach((ep, k) => {
+          const rot = (((srcPages[k].getRotation().angle + item.rotation) % 360) + 360) % 360;
+          const quarter = rot === 90 || rot === 270;
+          const dw = quarter ? ep.height : ep.width, dh = quarter ? ep.width : ep.height;
+          const L = computeLayout(dw, dh, o, 'contain');
+          const page = outDoc.addPage([L.pageW, L.pageH]);
+          const k2 = L.w / dw;
+          const ew = ep.width * k2, eh = ep.height * k2;
+          const at = rot === 0 ? [L.x, L.y] : rot === 90 ? [L.x, L.y + ew] : rot === 180 ? [L.x + ew, L.y + eh] : [L.x + eh, L.y];
+          page.drawPage(ep, { x: at[0], y: at[1], xScale: k2, yScale: k2, rotate: PDFLib.degrees(rot ? -rot : 0) });
+          if (!firstPages.length) firstPages.push(page);
+        });
+        return;
+      }
+      // ── Recompress: every page becomes an image at the chosen dpi / quality / colour mode ──
+      const pdfDoc = await pdfLoad({ data: item.bytes.slice(0) }).promise;
+      const scale = Math.max(0.4, Math.min(3.5, dpi / 72));
+      try {
+        for (const pIdx of pageIndices) {
+          const pdfPage = await pdfDoc.getPage(pIdx + 1);
+          const vp = pdfPage.getViewport({ scale });
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.floor(vp.width));
+          canvas.height = Math.max(1, Math.floor(vp.height));
+          const ctx = canvas.getContext('2d', { willReadFrequently: colorMode !== 'color' || autocontrast });
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await pdfPage.render({ canvasContext: ctx, viewport: vp }).promise;
+          applyColorAndContrast(ctx, canvas.width, canvas.height, { colorMode, autocontrast });
+          const blob = await new Promise((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error('Could not compress a page.'))), 'image/jpeg', QUALITY_MAP[qualityLevel] || 0.88));
+          const embeddedJpg = await outDoc.embedJpg(new Uint8Array(await blob.arrayBuffer()));
+          canvas.width = canvas.height = 0;
+
+          const origVp = pdfPage.getViewport({ scale: 1.0 });
+          const turn = imageTurn(1, item.rotation);
+          const quarter = turn[0] === 0;
+          const dw = quarter ? origVp.height : origVp.width, dh = quarter ? origVp.width : origVp.height;
+          const L = computeLayout(dw, dh, o, 'contain');
+          const page = outDoc.addPage([L.pageW, L.pageH]);
+          drawTurnedImage(page, embeddedJpg, turn, L);
+          if (!firstPages.length) firstPages.push(page);
+        }
+      } finally { try { pdfDoc.destroy(); } catch (e) { /* ignore */ } }
+    };
+
+    // One page holding up to N images in a grid (or one image per page).
+    const addImagePage = async (group) => {
+      const prepared = [];
+      for (const it of group) {
+        const { img, orient } = await embedImageItem(outDoc, it, o);
+        const turn = imageTurn(orient, it.rotation);
+        prepared.push({ img, turn, up: uprightSize(img, turn) });
+      }
+      if (group.length === 1 && perPage === '1') {
+        const { img, turn, up } = prepared[0];
+        const L = computeLayout(up.w, up.h, o, layoutSize === 'original' && imgFit === 'original' ? 'natural' : (imgFit === 'cover' ? 'cover' : 'contain'));
+        const page = outDoc.addPage([L.pageW, L.pageH]);
+        drawTurnedImage(page, img, turn, L, { clip: L.clip });
+        drawImageBorder(page, L.x, L.y, L.w, L.h, imgBorder);
+        if (!firstPages.length) firstPages.push(page);
+        return;
+      }
+      // Grid page: A4 (or the chosen paper), cells over the area inside the margins.
+      const [cols, rows, landscapeDefault] = GRID_SHAPES[perPage] || GRID_SHAPES['4'];
+      const [pa, pb] = PAGE_SIZES[layoutSize === 'original' ? 'a4' : layoutSize] || PAGE_SIZES.a4;
+      const land = layoutOrient === 'landscape' || (layoutOrient === 'auto' && landscapeDefault);
+      const pw = land ? Math.max(pa, pb) : Math.min(pa, pb), ph = land ? Math.min(pa, pb) : Math.max(pa, pb);
+      const m = Math.max(layoutMargin * MM, 14);      // never print right to the paper edge on a contact sheet
+      const gap = 8;
+      const cw = (pw - 2 * m - gap * (cols - 1)) / cols, ch = (ph - 2 * m - gap * (rows - 1)) / rows;
+      const page = outDoc.addPage([pw, ph]);
+      prepared.forEach((pr, i) => {
+        const col = i % cols, row = Math.floor(i / cols);
+        const cellX = m + col * (cw + gap), cellY = ph - m - (row + 1) * ch - row * gap;
+        const cover = imgFit === 'cover';
+        const k = cover ? Math.max(cw / pr.up.w, ch / pr.up.h) : Math.min(cw / pr.up.w, ch / pr.up.h);
+        const w = pr.up.w * k, h = pr.up.h * k;
+        const x = cellX + (cw - w) / 2, y = cellY + (ch - h) / 2;
+        drawTurnedImage(page, pr.img, pr.turn, { x, y, w, h, cx: cellX, cy: cellY, cw, ch }, { clip: cover });
+        drawImageBorder(page, x, y, w, h, imgBorder);
+      });
+      if (!firstPages.length) firstPages.push(page);
+    };
+
+    const groupSize = perPage === '1' ? 1 : (GRID_SHAPES[perPage] ? GRID_SHAPES[perPage][0] * GRID_SHAPES[perPage][1] : 1);
     const totalFiles = files.length;
     for (let fIdx = 0; fIdx < totalFiles; fIdx++) {
       const item = files[fIdx];
-      const fileProgress = Math.round(10 + (fIdx / totalFiles) * 70);
-      setProgress(fileProgress, `Processing ${esc(item.name)} (${fIdx + 1}/${totalFiles})…`);
-
+      setProgress(Math.round(10 + (fIdx / totalFiles) * 70), `Processing ${item.name} (${fIdx + 1}/${totalFiles})…`);
       if (item.type !== 'image') {
-        if (!retainOriginal) {
-          // ── RECOMPRESS PDF PAGES AT SELECTED DPI & QUALITY ──
-          try {
-            const pdfjsTask = pdfjsLib.getDocument({ data: item.bytes.slice(0) });
-            const pdfDoc = await pdfjsTask.promise;
-            const totalSrcPages = pdfDoc.numPages;
-            const pageIndices = parsePageRange(item.pageRange, totalSrcPages);
-            const scale = Math.max(0.4, Math.min(3.5, dpi / 72));
-
-            for (const pIdx of pageIndices) {
-              const pdfPage = await pdfDoc.getPage(pIdx + 1);
-              const vp = pdfPage.getViewport({ scale });
-              const canvas = document.createElement('canvas');
-              canvas.width = Math.floor(vp.width);
-              canvas.height = Math.floor(vp.height);
-              const ctx = canvas.getContext('2d');
-              ctx.fillStyle = '#ffffff';
-              ctx.fillRect(0, 0, canvas.width, canvas.height);
-              await pdfPage.render({ canvasContext: ctx, viewport: vp }).promise;
-
-              if (colorMode === 'gray' || colorMode === 'mono' || autocontrast) {
-                const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-                const d = imgData.data;
-                const isMono = colorMode === 'mono';
-                const applyGray = colorMode === 'gray' || isMono;
-                for (let i = 0; i < d.length; i += 4) {
-                  if (applyGray) {
-                    const lum = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
-                    const val = isMono ? (lum >= 128 ? 255 : 0) : lum;
-                    d[i] = val; d[i + 1] = val; d[i + 2] = val;
-                  }
-                }
-                ctx.putImageData(imgData, 0, 0);
-              }
-
-              const qMap = { 1: 0.22, 2: 0.32, 3: 0.42, 4: 0.52, 5: 0.62, 6: 0.72, 7: 0.80, 8: 0.88, 9: 0.94, 10: 0.98 };
-              const q = qMap[qualityLevel] || 0.88;
-              const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', q));
-              const arrBuf = await blob.arrayBuffer();
-              const embeddedJpg = await outDoc.embedJpg(new Uint8Array(arrBuf));
-
-              const origVp = pdfPage.getViewport({ scale: 1.0 });
-              const page = outDoc.addPage([origVp.width, origVp.height]);
-              page.drawImage(embeddedJpg, { x: 0, y: 0, width: origVp.width, height: origVp.height });
-              if (item.rotation) {
-                const cur = page.getRotation().angle;
-                page.setRotation(PDFLib.degrees((cur + item.rotation) % 360));
-              }
-            }
-          } catch (pdfCompErr) {
-            console.warn('PDF recompression fallback:', pdfCompErr);
-            const srcDoc = await PDFLib.PDFDocument.load(item.bytes, { ignoreEncryption: true });
-            const totalSrcPages = srcDoc.getPageCount();
-            const pageIndices = parsePageRange(item.pageRange, totalSrcPages);
-            const copiedPages = await outDoc.copyPages(srcDoc, pageIndices);
-            for (const page of copiedPages) {
-              if (item.rotation) {
-                const cur = page.getRotation().angle;
-                page.setRotation(PDFLib.degrees((cur + item.rotation) % 360));
-              }
-              outDoc.addPage(page);
-            }
-          }
-        } else {
-          // ── 100% BIT-FOR-BIT LOSSLESS VECTOR PDF COPYING ────────────
-          const srcDoc = await PDFLib.PDFDocument.load(item.bytes, { ignoreEncryption: true });
-          const totalSrcPages = srcDoc.getPageCount();
-          const pageIndices = parsePageRange(item.pageRange, totalSrcPages);
-          const copiedPages = await outDoc.copyPages(srcDoc, pageIndices);
-
-          for (const page of copiedPages) {
-            if (item.rotation) {
-              const currentRot = page.getRotation().angle;
-              page.setRotation(PDFLib.degrees((currentRot + item.rotation) % 360));
-            }
-            outDoc.addPage(page);
-          }
-        }
-      } else if (item.type === 'image') {
-        // ── IMAGE PROCESSING WITH QUALITY & DPI DOWNSAMPLING ──
-        const processed = await processImageWithOptions(item.bytes, item.ext, { qualityLevel, dpi, colorMode, retainOriginal, autocontrast });
-        let embeddedImg;
-        if (processed.ext === 'png') {
-          embeddedImg = await outDoc.embedPng(processed.bytes);
-        } else {
-          embeddedImg = await outDoc.embedJpg(processed.bytes);
-        }
-
-        const imgWidth = embeddedImg.width;
-        const imgHeight = embeddedImg.height;
-
-        let pageWidth, pageHeight;
-        if (layoutSize === 'original') {
-          pageWidth = imgWidth;
-          pageHeight = imgHeight;
-        } else {
-          const dims = PAGE_SIZES[layoutSize] || PAGE_SIZES.a4;
-          let [w, h] = dims;
-          if (layoutOrient === 'landscape' || (layoutOrient === 'auto' && imgWidth > imgHeight)) {
-            pageWidth = Math.max(w, h);
-            pageHeight = Math.min(w, h);
-          } else {
-            pageWidth = Math.min(w, h);
-            pageHeight = Math.max(w, h);
-          }
-        }
-
-        const page = outDoc.addPage([pageWidth, pageHeight]);
-
-        // Calculate fitted image positioning respecting margins
-        const margin = layoutMargin * 2.83465; // mm to points
-        const availW = Math.max(10, pageWidth - margin * 2);
-        const availH = Math.max(10, pageHeight - margin * 2);
-
-        let drawW, drawH;
-        if (layoutSize === 'original' && imgFit === 'original') {
-          drawW = imgWidth;
-          drawH = imgHeight;
-        } else if (imgFit === 'cover') {
-          const scale = Math.max(availW / imgWidth, availH / imgHeight);
-          drawW = imgWidth * scale;
-          drawH = imgHeight * scale;
-        } else {
-          // contain (preserve aspect ratio)
-          const scale = Math.min(availW / imgWidth, availH / imgHeight);
-          drawW = imgWidth * scale;
-          drawH = imgHeight * scale;
-        }
-
-        const drawX = margin + (availW - drawW) / 2;
-        const drawY = margin + (availH - drawH) / 2;
-
-        page.drawImage(embeddedImg, {
-          x: drawX,
-          y: drawY,
-          width: drawW,
-          height: drawH,
-        });
-
-        // Apply border if configured in Images tab
-        if (imgBorder === 'thin') {
-          page.drawRectangle({
-            x: drawX,
-            y: drawY,
-            width: drawW,
-            height: drawH,
-            borderColor: PDFLib.rgb(0.5, 0.5, 0.5),
-            borderWidth: 1,
-          });
-        } else if (imgBorder === 'medium') {
-          page.drawRectangle({
-            x: drawX,
-            y: drawY,
-            width: drawW,
-            height: drawH,
-            borderColor: PDFLib.rgb(0.2, 0.2, 0.2),
-            borderWidth: 2,
-          });
-        } else if (imgBorder === 'frame') {
-          page.drawRectangle({
-            x: Math.max(2, drawX - 3),
-            y: Math.max(2, drawY - 3),
-            width: drawW + 6,
-            height: drawH + 6,
-            borderColor: PDFLib.rgb(0.15, 0.15, 0.15),
-            borderWidth: 2.5,
-          });
-        }
-
-        if (item.rotation) {
-          page.setRotation(PDFLib.degrees(item.rotation));
-        }
+        await addPdfSource(item);
+      } else {
+        // consecutive images share a page when "images per page" asks for it
+        const group = [item];
+        while (group.length < groupSize && fIdx + 1 < totalFiles && files[fIdx + 1].type === 'image') group.push(files[++fIdx]);
+        await addImagePage(group);
       }
     }
 
@@ -676,6 +776,17 @@ async function runConversion() {
       outDoc.catalog.set(PDFLib.PDFName.of('PageLayout'), PDFLib.PDFName.of('TwoColumnLeft'));
     } else {
       outDoc.catalog.set(PDFLib.PDFName.of('PageLayout'), PDFLib.PDFName.of('OneColumn'));
+    }
+
+    // Initial magnification when the file is opened in a PDF viewer.
+    if (firstPages.length) {
+      const { PDFName, PDFNull } = PDFLib;
+      const ref = firstPages[0].ref;
+      let action = null;
+      if (initialZoom === 'fit-width') action = outDoc.context.obj([ref, PDFName.of('FitH'), PDFNull]);
+      else if (initialZoom === 'fit-page') action = outDoc.context.obj([ref, PDFName.of('Fit')]);
+      else if (parseFloat(initialZoom) > 0) action = outDoc.context.obj([ref, PDFName.of('XYZ'), PDFNull, PDFNull, parseFloat(initialZoom)]);
+      if (action) outDoc.catalog.set(PDFName.of('OpenAction'), action);
     }
 
     // Choose default filename based on first file or custom input
@@ -709,38 +820,15 @@ async function runConversion() {
 
       for (let i = startIdx; i < totalPages; i++) {
         const p = outDoc.getPage(i);
-        const { width, height } = p.getSize();
         const formatTxt = (t) => t
           .replace(/\[page\]/gi, String(i + 1))
           .replace(/\[total\]/gi, String(totalPages))
           .replace(/\[date\]/gi, now)
           .replace(/\[filename\]/gi, defaultFilename || 'Document');
-
-        // Header (top margin)
-        if (hfHeadLeft) p.drawText(formatTxt(hfHeadLeft), { x: 36, y: height - 24, size: hfFontSize, font, color: rgb(0.35, 0.35, 0.35) });
-        if (hfHeadCenter) {
-          const txt = formatTxt(hfHeadCenter);
-          const w = font.widthOfTextAtSize(txt, hfFontSize);
-          p.drawText(txt, { x: (width - w) / 2, y: height - 24, size: hfFontSize, font, color: rgb(0.35, 0.35, 0.35) });
-        }
-        if (hfHeadRight) {
-          const txt = formatTxt(hfHeadRight);
-          const w = font.widthOfTextAtSize(txt, hfFontSize);
-          p.drawText(txt, { x: width - w - 36, y: height - 24, size: hfFontSize, font, color: rgb(0.35, 0.35, 0.35) });
-        }
-
-        // Footer (bottom margin)
-        if (hfFootLeft) p.drawText(formatTxt(hfFootLeft), { x: 36, y: 18, size: hfFontSize, font, color: rgb(0.35, 0.35, 0.35) });
-        if (hfFootCenter) {
-          const txt = formatTxt(hfFootCenter);
-          const w = font.widthOfTextAtSize(txt, hfFontSize);
-          p.drawText(txt, { x: (width - w) / 2, y: 18, size: hfFontSize, font, color: rgb(0.35, 0.35, 0.35) });
-        }
-        if (hfFootRight) {
-          const txt = formatTxt(hfFootRight);
-          const w = font.widthOfTextAtSize(txt, hfFontSize);
-          p.drawText(txt, { x: width - w - 36, y: 18, size: hfFontSize, font, color: rgb(0.35, 0.35, 0.35) });
-        }
+        await PdfText.headerFooter(outDoc, p, {
+          hl: formatTxt(hfHeadLeft), hc: formatTxt(hfHeadCenter), hr: formatTxt(hfHeadRight),
+          fl: formatTxt(hfFootLeft), fc: formatTxt(hfFootCenter), fr: formatTxt(hfFootRight),
+        }, { font, size: hfFontSize, color: rgb(0.35, 0.35, 0.35) });
       }
     }
 
@@ -748,11 +836,19 @@ async function runConversion() {
       outDoc.setTitle(customName || defaultFilename.replace(/\.pdf$/i, '') || 'Converted Document');
       outDoc.setProducer('Eazy PDF Editor (Vidyasagar Academy)');
       outDoc.setCreator('Eazy PDF Editor');
+      // Real clean-up: objects nothing refers to any more are removed from the file.
+      // (pdf-lib embeds placed pages, images and fonts only when asked to flush: do that first,
+      // otherwise their content would still look unused.)
+      if (typeof dropUnusedObjects === 'function') {
+        if (typeof outDoc.flush === 'function') await outDoc.flush();
+        dropUnusedObjects(outDoc);
+      }
     }
 
     setProgress(85, 'Finalizing document structure…');
-    // Save without object streams so standard objects & xref are preserved
-    const finalPdfBytes = await outDoc.save({ useObjectStreams: false });
+    // A protected file is written without object streams (the protection step needs plain objects);
+    // otherwise "remove unused objects" also packs the structure into compressed object streams.
+    let finalPdfBytes = await outDoc.save({ useObjectStreams: stripUnused && !hasProtection });
 
     setProgress(92, hasProtection ? 'Applying PDF security locks…' : 'Saving PDF document…');
 
@@ -763,8 +859,16 @@ async function runConversion() {
         lockPrinting,
         lockCopying,
         lockModifying,
+        fastWebView,
       });
     } else {
+      if (fastWebView) {
+        // Fast Web View: linearized file (page 1 shows while the rest still loads).
+        try {
+          const lin = await vra.linearizePdf(finalPdfBytes);
+          if (lin) finalPdfBytes = lin;
+        } catch (linErr) { console.warn('Fast Web View skipped:', linErr); }
+      }
       savedPath = await vra.saveCopy(defaultFilename, finalPdfBytes);
     }
 
@@ -802,7 +906,7 @@ function showConversionSuccessModal(filePath) {
     </div>
   `);
 
-  setTimeout(() => {
+  {
     $('#conv-btn-folder').onclick = () => {
       vra.showInFolder(filePath);
     };
@@ -812,7 +916,7 @@ function showConversionSuccessModal(filePath) {
       setAppMode('viewer');
       await openFile(filePath);
     };
-  }, 0);
+  }
 }
 
 // ── App Mode Switcher (Viewer vs Converter) ──────────────────────────────────
@@ -828,11 +932,11 @@ function setAppMode(mode) {
     if (viewerToolbar) viewerToolbar.hidden = true;
     if ($('#editbar')) $('#editbar').hidden = true;
     if ($('#searchbar')) $('#searchbar').hidden = true;
-    if ($('#statusbar')) $('#statusbar').hidden = true;
     if (viewerMain) viewerMain.hidden = true;
     if (converterView) converterView.hidden = false;
     if (btnViewer) btnViewer.classList.remove('active');
     if (btnConverter) btnConverter.classList.add('active');
+    if (typeof updateStatusBar === 'function') updateStatusBar();
   } else {
     if (viewerToolbar) viewerToolbar.hidden = false;
     if (viewerMain) viewerMain.hidden = false;

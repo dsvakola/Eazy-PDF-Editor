@@ -34,12 +34,12 @@ function escapeHtml(str) {
 }
 
 // Execute PowerShell script with arguments safely
-function runPowerShellScript(script) {
+function runPowerShellScript(script, env) {
   return new Promise((resolve, reject) => {
     execFile(
       'powershell',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-      { maxBuffer: 10 * 1024 * 1024, timeout: 60000 },
+      { maxBuffer: 10 * 1024 * 1024, timeout: 60000, windowsHide: true, env: env || process.env },
       (error, stdout, stderr) => {
         if (error) {
           return reject(new Error(stderr || error.message || 'PowerShell execution failed'));
@@ -54,12 +54,13 @@ function runPowerShellScript(script) {
 // 1. MS Office COM Conversion (Windows Native)
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function tryOfficeComConvert(filePath, ext) {
+async function tryOfficeComConvert(filePath, ext, options = {}) {
   if (process.platform !== 'win32') return null;
 
   const tempOut = path.join(os.tmpdir(), `eazy_conv_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.pdf`);
-  const escapedInput = filePath.replace(/'/g, "''");
-  const escapedOutput = tempOut.replace(/'/g, "''");
+  // The file names reach PowerShell through environment variables, never inside the script
+  // text, so quotes or other special characters in a file name cannot break the script.
+  const env = { ...process.env, EAZY_IN: filePath, EAZY_OUT: tempOut };
 
   let psScript = '';
 
@@ -70,8 +71,8 @@ $word = New-Object -ComObject Word.Application
 $word.Visible = $false
 $word.DisplayAlerts = 0
 try {
-  $doc = $word.Documents.Open('${escapedInput}', $false, $true)
-  $doc.SaveAs([ref]'${escapedOutput}', [ref]17) # 17 = wdFormatPDF
+  $doc = $word.Documents.Open($env:EAZY_IN, $false, $true)
+  $doc.SaveAs([ref]$env:EAZY_OUT, [ref]17) # 17 = wdFormatPDF
   $doc.Close($false)
   Write-Output 'OK'
 } finally {
@@ -79,14 +80,32 @@ try {
 }
 `;
   } else if (['xlsx', 'xls', 'xlsm', 'xlsb'].includes(ext)) {
+    // Creator Studio Excel options: sheets, fit to page, gridlines.
+    const fit = options.excelFit || 'fit-width';
+    const firstOnly = options.excelSheets === 'first' ? '$true' : '$false';
+    const grid = options.excelGridlines === false ? '$false' : '$true';
+    const fitLines = fit === 'fit-width'
+      ? '$ps.Zoom = $false; $ps.FitToPagesWide = 1; $ps.FitToPagesTall = $false'
+      : fit === 'fit-page'
+        ? '$ps.Zoom = $false; $ps.FitToPagesWide = 1; $ps.FitToPagesTall = 1'
+        : '$ps.Zoom = 100';
     psScript = `
 $ErrorActionPreference = 'Stop'
 $excel = New-Object -ComObject Excel.Application
 $excel.Visible = $false
 $excel.DisplayAlerts = $false
 try {
-  $wb = $excel.Workbooks.Open('${escapedInput}', $false, $true)
-  $wb.ExportAsFixedFormat(0, '${escapedOutput}') # 0 = xlTypePDF
+  $wb = $excel.Workbooks.Open($env:EAZY_IN, $false, $true)
+  foreach ($ws in $wb.Worksheets) {
+    try {
+      $ps = $ws.PageSetup
+      ${fitLines}
+      $ps.PrintGridlines = ${grid}
+      if ('${fit}' -eq 'fit-width') { $ps.Orientation = 2 }
+    } catch { }
+  }
+  if (${firstOnly}) { $wb.Worksheets.Item(1).ExportAsFixedFormat(0, $env:EAZY_OUT) }
+  else { $wb.ExportAsFixedFormat(0, $env:EAZY_OUT) } # 0 = xlTypePDF
   $wb.Close($false)
   Write-Output 'OK'
 } finally {
@@ -98,8 +117,8 @@ try {
 $ErrorActionPreference = 'Stop'
 $ppt = New-Object -ComObject PowerPoint.Application
 try {
-  $pres = $ppt.Presentations.Open('${escapedInput}', 1, 0, 0) # ReadOnly=1, Untitled=0, WithWindow=0
-  $pres.SaveAs('${escapedOutput}', 32) # 32 = ppSaveAsPDF
+  $pres = $ppt.Presentations.Open($env:EAZY_IN, 1, 0, 0) # ReadOnly=1, Untitled=0, WithWindow=0
+  $pres.SaveAs($env:EAZY_OUT, 32) # 32 = ppSaveAsPDF
   $pres.Close()
   Write-Output 'OK'
 } finally {
@@ -111,7 +130,7 @@ try {
   if (!psScript) return null;
 
   try {
-    const res = await runPowerShellScript(psScript);
+    const res = await runPowerShellScript(psScript, env);
     if (res.includes('OK') && fs.existsSync(tempOut)) {
       const bytes = await fs.promises.readFile(tempOut);
       fs.promises.unlink(tempOut).catch(() => {});
@@ -155,7 +174,7 @@ async function convertExcelToHtml(filePath, options = {}) {
     const sheet = workbook.Sheets[sheetName];
     const sheetHtml = XLSX.utils.sheet_to_html(sheet, { header: '', footer: '' });
     html += `
-    <div class="sheet-section ${showGrid ? 'grid-borders' : ''}">
+    <div class="sheet-section ${showGrid ? 'grid-borders' : 'no-grid'}">
       <h2 class="sheet-title">${escapeHtml(sheetName)}</h2>
       <div class="table-wrap">
         ${sheetHtml}
@@ -297,7 +316,47 @@ async function convertTextToHtml(filePath, ext) {
 // 3. Render HTML to Vector PDF via Chromium printToPDF
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function renderHtmlToPdf(htmlBody, title = 'Document', { isLandscape = false } = {}) {
+// The hidden window that prints HTML to PDF is fully offline:
+//   * it has its own in-memory session in which every request except data: URLs is refused,
+//     so pictures, fonts, style sheets or scripts named in a document never reach the network;
+//   * no permissions, no navigation, no pop-ups;
+//   * the page carries a Content-Security-Policy that forbids all scripts in the document.
+// JavaScript itself stays off for documents we do not generate (HTML and Markdown files).
+// For our own spreadsheet HTML, the app (not the document) measures the tables so they
+// can be fitted to the page.
+let convertSession = null;
+function getConvertSession() {
+  if (convertSession) return convertSession;
+  const { session } = require('electron');
+  convertSession = session.fromPartition('eazy-convert-offline', { cache: false });
+  convertSession.webRequest.onBeforeRequest((details, cb) => cb({ cancel: !/^(data|devtools):/i.test(details.url) }));
+  convertSession.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
+  convertSession.setPermissionCheckHandler(() => false);
+  return convertSession;
+}
+
+// Printable area of A4 with 15 mm margins, in CSS pixels (96 per inch).
+const A4_PRINT_PX = {
+  portrait: { w: (210 - 30) / 25.4 * 96, h: (297 - 30) / 25.4 * 96 },
+  landscape: { w: (297 - 30) / 25.4 * 96, h: (210 - 30) / 25.4 * 96 },
+};
+
+async function renderHtmlToPdf(htmlBody, title = 'Document', opts = {}) {
+  // A hidden window occasionally fails its first load right after another one was closed:
+  // try again (a fresh window each time) before giving up.
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { return await renderHtmlToPdfOnce(htmlBody, title, opts); }
+    catch (e) {
+      lastErr = e;
+      if (!/ERR_FAILED|ERR_ABORTED|destroyed/i.test(String((e && e.message) || e))) throw e;
+      await new Promise(r => setTimeout(r, 250 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+async function renderHtmlToPdfOnce(htmlBody, title, { isLandscape = false, allowAppScript = false, excelFit = null } = {}) {
   const { BrowserWindow } = require('electron');
 
   const win = new BrowserWindow({
@@ -305,16 +364,27 @@ async function renderHtmlToPdf(htmlBody, title = 'Document', { isLandscape = fal
     width: 1200,
     height: 900,
     webPreferences: {
-      offscreen: true,
+      session: getConvertSession(),
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
+      javascript: !!allowAppScript,
+      webSecurity: true,
+      images: true,
+      webgl: false,
+      plugins: false,
+      spellcheck: false,
+      navigateOnDragDrop: false,
     },
   });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
 
   const fullHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:">
 <title>${escapeHtml(title)}</title>
 <style>
   @page {
@@ -388,20 +458,43 @@ async function renderHtmlToPdf(htmlBody, title = 'Document', { isLandscape = fal
   .slide-media-grid { display: flex; flex-wrap: wrap; gap: 12pt; justify-content: center; margin-top: 14pt; }
   .slide-img { max-height: 250px; max-width: 90%; object-fit: contain; border: 1px solid #cbd5e1; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
   
+  /* Spreadsheets: gridlines only when asked for */
+  .sheet-section.no-grid th, .sheet-section.no-grid td { border: none; }
+  .sheet-section.no-grid tr:nth-child(even) td { background-color: transparent; }
+  .sheet-section + .sheet-section { margin-top: 18pt; }
+  .fit-page .sheet-section { page-break-after: always; }
+  .fit-page .sheet-section:last-child { page-break-after: auto; }
+  .fit-width .sheet-section table, .fit-page .sheet-section table { width: auto; }
+  .fit-width td, .fit-page td { white-space: nowrap; }
+
   /* Header & Footer */
   .doc-watermark { font-size: 8pt; color: #94a3b8; text-align: right; margin-bottom: 10pt; }
 </style>
 </head>
-<body>
+<body class="${excelFit ? excelFit : ''}">
   <div class="doc-watermark">Created with Eazy PDF Editor — Vidyasagar Academy</div>
   ${htmlBody}
 </body>
 </html>`;
 
   try {
+    // loadURL resolves on did-finish-load: the whole document, with its data: images, is ready.
     await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(fullHtml)}`);
-    // Allow DOM to layout completely
-    await new Promise(r => setTimeout(r, 300));
+
+    if (allowAppScript && (excelFit === 'fit-width' || excelFit === 'fit-page')) {
+      // Scale each sheet so it fits the printable width (and, for "fit-page", the height too).
+      const area = A4_PRINT_PX[isLandscape ? 'landscape' : 'portrait'];
+      await win.webContents.executeJavaScript(`(() => {
+        const W = ${area.w.toFixed(1)}, H = ${area.h.toFixed(1)}, page = ${excelFit === 'fit-page'};
+        for (const sec of document.querySelectorAll('.sheet-section')) {
+          const w = sec.scrollWidth, h = sec.scrollHeight;
+          let z = Math.min(1, W / Math.max(1, w));
+          if (page) z = Math.min(z, (H - 56) / Math.max(1, h));
+          if (z < 1) sec.style.zoom = String(Math.max(0.05, z));
+        }
+        return true;
+      })()`, true);
+    }
 
     const pdfBuffer = await win.webContents.printToPDF({
       printBackground: true,
@@ -410,12 +503,21 @@ async function renderHtmlToPdf(htmlBody, title = 'Document', { isLandscape = fal
       margins: { marginType: 'none' }, // @page CSS rules apply
     });
 
-    win.destroy();
+    await closeHiddenWindow(win);
     return new Uint8Array(pdfBuffer.buffer, pdfBuffer.byteOffset, pdfBuffer.byteLength);
   } catch (err) {
-    if (!win.isDestroyed()) win.destroy();
+    await closeHiddenWindow(win);
     throw err;
   }
+}
+
+function closeHiddenWindow(win) {
+  return new Promise((resolve) => {
+    if (win.isDestroyed()) return resolve();
+    win.once('closed', () => setTimeout(resolve, 60));
+    win.close();
+    setTimeout(() => { try { if (!win.isDestroyed()) win.destroy(); } catch (_) { /* ignore */ } resolve(); }, 1500);
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -433,7 +535,7 @@ async function convertFileToPdf(filePath, options = {}) {
   }
 
   // 1. First attempt: Native Office COM (on Windows)
-  const comBytes = await tryOfficeComConvert(filePath, ext);
+  const comBytes = await tryOfficeComConvert(filePath, ext, options);
   if (comBytes) {
     return comBytes;
   }
@@ -441,12 +543,15 @@ async function convertFileToPdf(filePath, options = {}) {
   // 2. Pure JavaScript Fallbacks
   let html = '';
   let isLandscape = false;
+  let excelFit = null;
 
   if (['docx', 'doc', 'dotx', 'dot', 'rtf'].includes(ext)) {
     html = await convertDocxToHtml(filePath);
   } else if (['xlsx', 'xls', 'xlsm', 'xlsb', 'csv', 'tsv', 'ods'].includes(ext)) {
     html = await convertExcelToHtml(filePath, options);
-    isLandscape = true; // Spreadsheets look much better in landscape
+    excelFit = options.excelFit || 'fit-width';
+    // "Actual size" keeps portrait pages; fitted sheets use landscape (more width).
+    isLandscape = excelFit !== 'actual';
   } else if (['pptx', 'ppt', 'ppsx', 'pps'].includes(ext)) {
     html = await convertPptxToHtml(filePath);
     isLandscape = true; // Slides are widescreen / landscape
@@ -470,7 +575,8 @@ async function convertFileToPdf(filePath, options = {}) {
   }
 
   // Render to PDF via Chromium
-  return await renderHtmlToPdf(html, title, { isLandscape });
+  // Only our own spreadsheet HTML may be measured by the app; documents never run scripts.
+  return await renderHtmlToPdf(html, title, { isLandscape, excelFit, allowAppScript: !!excelFit });
 }
 
 module.exports = {

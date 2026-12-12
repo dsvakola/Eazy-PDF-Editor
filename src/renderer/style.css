@@ -330,11 +330,16 @@ body.theme-dark .nb-head { color: #fbbf24; }
 
 /* Status bar */
 #statusbar {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 3px 12px; height: 24px; flex: none;
+  display: flex; align-items: center; gap: 16px;
+  padding: 0 12px; min-height: 24px; flex: none;
   background: var(--chrome); border-top: 1px solid var(--border);
-  font-size: 11.5px; color: var(--muted);
+  font-size: 11.5px; line-height: 1.6; color: var(--muted); white-space: nowrap;
 }
+#sb-msg { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+#sb-info { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#sb-brand { flex: none; padding-left: 12px; border-left: 1px solid var(--border); }
+.about-contact { line-height: 1.7; }
+.about-contact a { cursor: pointer; }
 
 .draw-svg {
   position: absolute;
@@ -1265,3 +1270,6 @@ body.theme-dark .conv-info-banner {
   background: var(--border);
   margin: 4px 0;
 }
+
+/* Creator Studio: options that do not apply while "Retain original" is on */
+.conv-row-off { opacity: .55; }

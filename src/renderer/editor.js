@@ -235,7 +235,7 @@ const TOOL_LABELS = {
   text: 'Add Text Box',
   draw: 'Freehand Pen',
   whiteout: 'Whiteout',
-  redact: 'Black Redact',
+  redact: 'Redact (permanent)',
   rect: 'Rectangle',
   ellipse: 'Ellipse',
   line: 'Line',
@@ -291,7 +291,8 @@ function setEditorTool(tool, silent = false) {
   if (!silent) {
     if (tool === 'text') toast('Click anywhere on a page to type text onto the PDF.', 2400);
     else if (tool === 'draw') toast('Click and drag on any page to draw.', 2400);
-    else if (tool === 'whiteout' || tool === 'redact') toast('Click and drag across an area to cover/redact it.', 2500);
+    else if (tool === 'whiteout') toast('Click and drag to cover an area. Whiteout only covers; the content stays in the file.', 3200);
+    else if (tool === 'redact') toast('Click and drag over what must be removed. Redacted areas are permanently erased when you save.', 3600);
     else if (['rect', 'ellipse', 'line', 'arrow'].includes(tool)) toast(`Drag on a page to draw a ${TOOL_LABELS[tool]}.`, 2400);
     else if (tool === 'note') toast('Click on the page where you want the sticky note.', 2400);
   }
@@ -1470,11 +1471,12 @@ async function showPageOrganizer(tab) {
         let pNum = item.origPage;
         if (item.src === 'blank') return null;
         if (item.src === 'ext') {
-          pdfDoc = await pdfjsLib.getDocument({ data: item.externalBytes.slice(0) }).promise;
+          pdfDoc = await pdfLoad({ data: item.externalBytes.slice(0) }).promise;
           pNum = item.externalPageIdx + 1;
         }
         const page = await pdfDoc.getPage(pNum);
-        const vp = page.getViewport({ scale: 0.28, rotation: (page.rotate + item.rotDelta) % 360 });
+        const thumbRatio = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
+        const vp = page.getViewport({ scale: 0.28 * thumbRatio, rotation: (page.rotate + item.rotDelta) % 360 });
         const c = document.createElement('canvas');
         c.width = Math.max(1, Math.floor(vp.width)); c.height = Math.max(1, Math.floor(vp.height));
         await page.render({ canvasContext: c.getContext('2d', { alpha: false }), viewport: vp }).promise;
@@ -1585,8 +1587,10 @@ async function showPageOrganizer(tab) {
       const paths = await vra.openDialog();
       if (!paths || !paths.length) return;
       try {
-        const extBytes = await vra.readFile(paths[0]);
-        const extDoc = await PDFLib.PDFDocument.load(extBytes, { ignoreEncryption: true });
+        const unlocked = await readPdfUnlocked(paths[0]);
+        if (!unlocked) return;
+        const extBytes = unlocked.bytes;
+        const extDoc = await loadPdfLib(extBytes);
         const n = extDoc.getPageCount();
         const lastSelIdx = items.map(x => x.selected).lastIndexOf(true);
         const pos = lastSelIdx >= 0 ? lastSelIdx + 1 : items.length;
@@ -1615,7 +1619,7 @@ async function showPageOrganizer(tab) {
 
     const buildFromItems = async (targetItems) => {
       const { PDFDocument, degrees } = PDFLib;
-      const srcSelf = await PDFDocument.load(baseBytes, { ignoreEncryption: true });
+      const srcSelf = await loadPdfLib(baseBytes);
       const extCache = new Map();
       const outDoc = await PDFDocument.create();
       const firstSize = srcSelf.getPage(0).getSize();
@@ -1630,7 +1634,7 @@ async function showPageOrganizer(tab) {
         } else if (it.src === 'ext') {
           let extDoc = extCache.get(it.externalBytes);
           if (!extDoc) {
-            extDoc = await PDFDocument.load(it.externalBytes, { ignoreEncryption: true });
+            extDoc = await loadPdfLib(it.externalBytes);
             extCache.set(it.externalBytes, extDoc);
           }
           const [p] = await outDoc.copyPages(extDoc, [it.externalPageIdx]);
@@ -1639,6 +1643,88 @@ async function showPageOrganizer(tab) {
         }
       }
       return outDoc.save({ useObjectStreams: false });
+    };
+
+    // Apply works on the document itself (pages are moved, not rebuilt), so bookmarks,
+    // form fields, page labels, named destinations, metadata and attachments are kept.
+    const applyInPlace = async (targetItems) => {
+      const { degrees, PDFName, PDFRef, PDFArray, PDFDict, PDFPage } = PDFLib;
+      const doc = await loadPdfLib(baseBytes);
+      const orig = doc.getPages();
+      const inheritable = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
+      for (const p of orig) {
+        for (const k of inheritable) {
+          const key = PDFName.of(k);
+          if (!p.node.get(key)) {
+            const v = p.node.getInheritableAttribute(key);
+            if (v) p.node.set(key, v);
+          }
+        }
+      }
+      const firstSize = orig[0].getSize();
+      const extCache = new Map();
+      const used = new Set();
+      const stripWidgets = (page) => {
+        const annots = page.node.Annots();
+        if (!annots) return;
+        for (let i = annots.size() - 1; i >= 0; i--) {
+          const a = doc.context.lookup(annots.get(i));
+          if (a instanceof PDFDict && a.get(PDFName.of('Subtype')) === PDFName.of('Widget')) annots.remove(i);
+        }
+      };
+      const pages = [];
+      for (const it of targetItems) {
+        let page;
+        if (it.src === 'blank') {
+          page = PDFPage.create(doc);
+          page.setSize(firstSize.width || 595.28, firstSize.height || 841.89);
+        } else if (it.src === 'self') {
+          const idx = it.origPage - 1;
+          if (!used.has(idx)) { page = orig[idx]; used.add(idx); }
+          else { [page] = await doc.copyPages(doc, [idx]); stripWidgets(page); }   // a second copy of a page
+        } else if (it.src === 'ext') {
+          let extDoc = extCache.get(it.externalBytes);
+          if (!extDoc) { extDoc = await loadPdfLib(it.externalBytes); extCache.set(it.externalBytes, extDoc); }
+          [page] = await doc.copyPages(extDoc, [it.externalPageIdx]);
+        }
+        if (!page) continue;
+        if (it.rotDelta) page.setRotation(degrees(((page.getRotation().angle + it.rotDelta) % 360 + 360) % 360));
+        pages.push(page);
+      }
+      // Empty the page tree, then put the pages back in the new order.
+      for (let i = doc.getPageCount() - 1; i >= 0; i--) doc.removePage(i);
+      const root = doc.catalog.Pages();
+      root.set(PDFName.of('Kids'), doc.context.obj([]));
+      root.set(PDFName.of('Count'), doc.context.obj(0));
+      for (const p of pages) doc.addPage(p);
+
+      // Bookmarks that pointed to a deleted page would open nothing: remove their target.
+      const removed = new Set(orig.filter((_, i) => !used.has(i)).map(p => p.ref.toString()));
+      if (removed.size) {
+        const pointsToRemoved = (dest) => {
+          const arr = dest instanceof PDFRef ? doc.context.lookup(dest) : dest;
+          return arr instanceof PDFArray && arr.size() && arr.get(0) instanceof PDFRef && removed.has(arr.get(0).toString());
+        };
+        const seen = new Set();
+        const walk = (ref) => {
+          while (ref && !seen.has(ref.toString())) {
+            seen.add(ref.toString());
+            const item = doc.context.lookup(ref);
+            if (!(item instanceof PDFDict)) break;
+            if (pointsToRemoved(item.get(PDFName.of('Dest')))) item.delete(PDFName.of('Dest'));
+            const act = item.get(PDFName.of('A')) && doc.context.lookup(item.get(PDFName.of('A')));
+            if (act instanceof PDFDict && pointsToRemoved(act.get(PDFName.of('D')))) item.delete(PDFName.of('A'));
+            walk(item.get(PDFName.of('First')));
+            ref = item.get(PDFName.of('Next'));
+          }
+        };
+        const outlines = doc.catalog.get(PDFName.of('Outlines'));
+        const ol = outlines && doc.context.lookup(outlines);
+        if (ol instanceof PDFDict) walk(ol.get(PDFName.of('First')));
+      }
+      // Deleted pages and the old page-tree nodes must not stay hidden inside the file.
+      if (typeof dropUnusedObjects === 'function') dropUnusedObjects(doc);
+      return doc.save({ useObjectStreams: false });
     };
 
     $('#org-extract').onclick = async () => {
@@ -1675,12 +1761,17 @@ async function showPageOrganizer(tab) {
       toast('Applying page changes…', 30000);
       try {
         pushUndo(tab, true);
-        const newBytes = await buildFromItems(items);
-        // Remap annotations to new 1-based page numbers
+        const newBytes = await applyInPlace(items);
+        // Remap annotations to new 1-based page numbers. A duplicated page gets its own
+        // copies of the edits, with new ids, so select and delete act on the right copy.
         const nextAnnots = {};
+        const copied = new Set();
         items.forEach((it, idx) => {
           if (it.src === 'self' && tab.annots[it.origPage] && tab.annots[it.origPage].length) {
-            if (!nextAnnots[idx + 1]) nextAnnots[idx + 1] = JSON.parse(JSON.stringify(tab.annots[it.origPage]));
+            const list = JSON.parse(JSON.stringify(tab.annots[it.origPage]));
+            if (copied.has(it.origPage)) list.forEach(a => { a.id = uid(); });
+            copied.add(it.origPage);
+            nextAnnots[idx + 1] = list;
           }
         });
         tab.annots = state.annots[tab.key] = nextAnnots;
@@ -1733,7 +1824,7 @@ function showCropModal(tab) {
       try {
         pushUndo(tab, true);
         const baseBytes = tab.pdfBytes || await vra.readFile(tab.path);
-        const doc = await PDFLib.PDFDocument.load(baseBytes, { ignoreEncryption: true });
+        const doc = await loadPdfLib(baseBytes);
         const start = scope === 'all' ? 0 : tab.page - 1;
         const end = scope === 'all' ? doc.getPageCount() - 1 : tab.page - 1;
         for (let i = start; i <= end; i++) {
@@ -1773,7 +1864,7 @@ function showWatermarkModal(tab) {
   setTimeout(() => {
     $('#wm-cancel').onclick = () => closeModal();
     $('#wm-apply').onclick = async () => {
-      const txt = toWinAnsiSafe($('#wm-text').value.trim());
+      const txt = $('#wm-text').value.trim();
       if (!txt) { toast('Enter watermark text.'); return; }
       const size = clamp(parseInt($('#wm-size').value, 10) || 54, 10, 180);
       const angle = parseInt($('#wm-angle').value, 10) || 0;
@@ -1786,11 +1877,12 @@ function showWatermarkModal(tab) {
         pushUndo(tab, true);
         const baseBytes = tab.pdfBytes || await vra.readFile(tab.path);
         const { PDFDocument, StandardFonts, rgb, degrees } = PDFLib;
-        const doc = await PDFDocument.load(baseBytes, { ignoreEncryption: true });
+        const doc = await loadPdfLib(baseBytes);
         const font = await doc.embedFont(StandardFonts.HelveticaBold);
         const total = doc.getPageCount();
         const indices = typeof parsePageRange === 'function' ? parsePageRange(pageRange, total) : Array.from({ length: total }, (_, i) => i);
-        const tw = font.widthOfTextAtSize(txt, size);
+        const wmLine = await PdfText.line(doc, txt, font, { bold: true });
+        const tw = wmLine.width(size);
         const rad = angle * Math.PI / 180;
         for (const i of indices) {
           const p = doc.getPage(i);
@@ -1798,7 +1890,7 @@ function showWatermarkModal(tab) {
           const cx = width / 2, cy = height / 2;
           const x = cx - (tw / 2) * Math.cos(rad) + (size * 0.35) * Math.sin(rad);
           const y = cy - (tw / 2) * Math.sin(rad) - (size * 0.35) * Math.cos(rad);
-          p.drawText(txt, { x, y, size, font, color: rgb(r, g, b), opacity, rotate: degrees(angle) });
+          wmLine.draw(p, { x, y, size, color: rgb(r, g, b), opacity, rotate: degrees(angle) });
         }
         const newBytes = await doc.save({ useObjectStreams: false });
         await reloadTabBytes(tab, newBytes);
@@ -1856,21 +1948,15 @@ function showHeaderFooterModal(tab) {
         pushUndo(tab, true);
         const baseBytes = tab.pdfBytes || await vra.readFile(tab.path);
         const { PDFDocument, StandardFonts, rgb } = PDFLib;
-        const doc = await PDFDocument.load(baseBytes, { ignoreEncryption: true });
+        const doc = await loadPdfLib(baseBytes);
         const font = await doc.embedFont(StandardFonts.Helvetica);
         const total = doc.getPageCount();
         const now = new Date().toLocaleDateString();
         const clr = rgb(0.3, 0.3, 0.3);
         for (let i = skip ? 1 : 0; i < total; i++) {
           const p = doc.getPage(i);
-          const { width, height } = p.getSize();
-          const fmt = (s) => toWinAnsiSafe(s.replace(/\[page\]/gi, String(i + 1)).replace(/\[total\]/gi, String(total)).replace(/\[date\]/gi, now));
-          if (hl) p.drawText(fmt(hl), { x: 36, y: height - 24, size, font, color: clr });
-          if (hc) { const t = fmt(hc); p.drawText(t, { x: (width - font.widthOfTextAtSize(t, size)) / 2, y: height - 24, size, font, color: clr }); }
-          if (hr) { const t = fmt(hr); p.drawText(t, { x: width - font.widthOfTextAtSize(t, size) - 36, y: height - 24, size, font, color: clr }); }
-          if (fl) p.drawText(fmt(fl), { x: 36, y: 18, size, font, color: clr });
-          if (fc) { const t = fmt(fc); p.drawText(t, { x: (width - font.widthOfTextAtSize(t, size)) / 2, y: 18, size, font, color: clr }); }
-          if (fr) { const t = fmt(fr); p.drawText(t, { x: width - font.widthOfTextAtSize(t, size) - 36, y: 18, size, font, color: clr }); }
+          const fmt = (s) => s.replace(/\[page\]/gi, String(i + 1)).replace(/\[total\]/gi, String(total)).replace(/\[date\]/gi, now);
+          await PdfText.headerFooter(doc, p, { hl: fmt(hl), hc: fmt(hc), hr: fmt(hr), fl: fmt(fl), fc: fmt(fc), fr: fmt(fr) }, { font, size, color: clr });
         }
         const newBytes = await doc.save({ useObjectStreams: false });
         await reloadTabBytes(tab, newBytes);
@@ -1888,7 +1974,7 @@ async function inspectTabFormFields(tab) {
   if (!tab) return;
   try {
     const baseBytes = tab.pdfBytes || await vra.readFile(tab.path);
-    const doc = await PDFLib.PDFDocument.load(baseBytes, { ignoreEncryption: true });
+    const doc = await loadPdfLib(baseBytes);
     const fields = doc.getForm().getFields();
     tab.formFields = fields.map(f => ({ name: f.getName(), type: f.constructor.name }));
   } catch (e) {
@@ -1906,7 +1992,7 @@ async function showFormFillerModal(tab) {
   try {
     const baseBytes = tab.pdfBytes || await vra.readFile(tab.path);
     const { PDFDocument, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup } = PDFLib;
-    const doc = await PDFDocument.load(baseBytes, { ignoreEncryption: true });
+    const doc = await loadPdfLib(baseBytes);
     const form = doc.getForm();
     const fields = form.getFields();
     if (!fields.length) {
@@ -1983,7 +2069,7 @@ async function showPropertiesModal(tab) {
   if (!tab) return;
   try {
     const baseBytes = tab.pdfBytes || await vra.readFile(tab.path);
-    const doc = await PDFLib.PDFDocument.load(baseBytes, { ignoreEncryption: true });
+    const doc = await loadPdfLib(baseBytes);
     const title = doc.getTitle() || '';
     const author = doc.getAuthor() || '';
     const subject = doc.getSubject() || '';
@@ -2127,19 +2213,46 @@ function stopReadOutLoud() {
   updateStatusBar();
 }
 
+const TOOL_HINTS = {
+  select: 'Click an edit to select it; drag to move it. Double-click text to change it.',
+  hand: 'Drag the page to scroll.',
+  text: 'Click on a page where the text box should go.',
+  draw: 'Hold the mouse button and draw on the page.',
+  whiteout: 'Drag over the area to cover with white.',
+  redact: 'Drag over the content to remove permanently when saved.',
+  rect: 'Drag on a page to draw a rectangle.',
+  ellipse: 'Drag on a page to draw an ellipse.',
+  line: 'Drag on a page to draw a line.',
+  arrow: 'Drag on a page to draw an arrow.',
+  note: 'Click on the page where the sticky note should go.',
+  stamp: 'Click on the page to place the stamp.',
+  sign: 'Click on the page to place your signature.',
+  image: 'Click on the page to place the image.',
+};
+
 function updateStatusBar() {
   const sb = $('#statusbar');
   if (!sb) return;
-  const tab = state.active;
-  if (!tab || state.presentation) { sb.hidden = true; return; }
+  if (state.presentation) { sb.hidden = true; return; }
   sb.hidden = false;
+  const conv = $('#converter-view') && !$('#converter-view').hidden;
+  const tab = state.active;
+  if (conv) {
+    setStatusBase('PDF Creator: add files, then choose Convert to PDF.');
+    $('#sb-info').textContent = '';
+    return;
+  }
+  if (!tab) {
+    setStatusBase('Ready. Open a PDF with Ctrl+O, or drop files on the window.');
+    $('#sb-info').textContent = '';
+    return;
+  }
   const rec = tab.recs[tab.page - 1];
   const dims = rec ? `${Math.round(rec.w / 2.83465)} × ${Math.round(rec.h / 2.83465)} mm` : '';
   const pct = Math.round((tab.scale || 1) * 100) + '%';
   const toolLbl = TOOL_LABELS[state.tool] || 'Select';
   const extra = state.autoScroll.active ? ` · Auto-Scroll (${state.autoScroll.speed}x)` : '';
-  const speaking = ('speechSynthesis' in window && window.speechSynthesis.speaking) ? ' · 🔊 Reading' : '';
-  $('#sb-left').textContent = `Page ${tab.page} of ${tab.numPages}${dims ? ' · ' + dims : ''}`;
-  $('#sb-mid').textContent = `Tool: ${toolLbl}${extra}${speaking}`;
-  $('#sb-right').textContent = `${pct}${tab.dirty ? ' · Unsaved changes' : ''}`;
+  const speaking = ('speechSynthesis' in window && window.speechSynthesis.speaking) ? ' · Reading aloud' : '';
+  setStatusBase(`${toolLbl}: ${TOOL_HINTS[state.tool] || TOOL_HINTS.select}${extra}${speaking}`);
+  $('#sb-info').textContent = `Page ${tab.page} of ${tab.numPages}${dims ? ' · ' + dims : ''} · ${pct}${tab.dirty ? ' · Unsaved changes' : ''}`;
 }

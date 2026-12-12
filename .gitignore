@@ -1,5 +1,7 @@
 node_modules/
 dist/
+Release/
 release/
+src/renderer/lib/
 .pnpm-store/
 *.log
