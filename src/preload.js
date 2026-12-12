@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('vra', {
   saveCopy: (name, bytes, title) => call('save-copy', name, bytes, title),
   saveDirect: (targetPath, bytes) => call('save-file-direct', targetPath, bytes),
   openImageDialog: () => call('open-image-dialog'),
+  printerFolder: () => call('printer-folder'),
+  printerChooseFolder: () => call('printer-choose-folder'),
   pickFolder: (title) => call('pick-folder', title),
   writeFileInDir: (dirPath, fileName, bytes) => call('write-file-in-dir', dirPath, fileName, bytes),
   print: () => call('print'),

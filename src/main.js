@@ -64,7 +64,7 @@ function writeFileAtomicSync(target, text) {
 }
 
 // ---------- tiny JSON store (settings, recent files, last pages, annotations) ----------
-const STORE_NAMES = new Set(['settings', 'recent', 'lastpages', 'annots', 'signatures', 'window']);
+const STORE_NAMES = new Set(['settings', 'recent', 'lastpages', 'annots', 'signatures', 'window', 'printer']);
 const storeCache = {};
 function storePath(name) { return path.join(app.getPath('userData'), name + '.json'); }
 function readJson(file) { return JSON.parse(fs.readFileSync(file, 'utf8')); }
@@ -127,9 +127,75 @@ const ALLOWED_LINKS = [/^https:\/\/(www\.)?vsa\.edu\.in(\/|$)/i, /^https:\/\/git
 const linkAllowed = (u) => typeof u === 'string' && ALLOWED_LINKS.some(re => re.test(u));
 
 function pdfArgs(argv) {
-  return argv.slice(app.isPackaged ? 1 : 2)
-    .filter(a => !a.startsWith('--') && /\.pdf$/i.test(a) && fs.existsSync(a))
+  const rest = argv.slice(app.isPackaged ? 1 : 2);
+  return rest
+    .filter((a, i) => !a.startsWith('--') && rest[i - 1] !== '--printed' && /\.pdf$/i.test(a) && fs.existsSync(a))
     .map(a => path.resolve(a));
+}
+
+// ---------- documents printed to the "Eazy PDF Editor" printer ----------
+// The printer helper leaves each printed PDF in the incoming folder and starts the app with
+// --printed <file>. The first time, the user chooses a folder; after that every printed
+// document goes to that folder without asking again. The folder can be changed from the File menu.
+const PRINT_INCOMING = path.join(process.env.LOCALAPPDATA || app.getPath('temp'), 'EazyPDFEditor', 'incoming');
+const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+
+function printedArgs(argv) {
+  const rest = argv.slice(app.isPackaged ? 1 : 2);
+  const out = [];
+  rest.forEach((a, i) => { if (rest[i - 1] === '--printed' && /\.pdf$/i.test(a)) out.push(path.resolve(a)); });
+  return out.filter(f => samePath(path.dirname(f), PRINT_INCOMING) && fs.existsSync(f));
+}
+
+function isDirectory(p) { try { return fs.statSync(p).isDirectory(); } catch (_) { return false; } }
+
+async function chooseSaveFolder(title) {
+  const saved = (storeGet('printer') || {}).folder;
+  const r = await dialog.showOpenDialog(win || undefined, {
+    title: title || 'Choose the folder where printed documents are saved',
+    defaultPath: saved && isDirectory(saved) ? saved : app.getPath('documents'),
+    buttonLabel: 'Use this folder',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (r.canceled || !r.filePaths.length) return null;
+  const folder = r.filePaths[0];
+  approvedDirs.add(normPath(folder));
+  storeSet('printer', { ...(storeGet('printer') || {}), folder });
+  return folder;
+}
+
+function freeName(dir, name) {
+  const ext = path.extname(name), stem = path.basename(name, ext);
+  let target = path.join(dir, name);
+  for (let n = 2; fs.existsSync(target) && n < 10000; n++) target = path.join(dir, `${stem} (${n})${ext}`);
+  return target;
+}
+
+let printQueue = Promise.resolve();
+function handlePrinted(files) {
+  for (const file of files) {
+    printQueue = printQueue.then(async () => {
+      if (!fs.existsSync(file)) return;
+      let folder = (storeGet('printer') || {}).folder;
+      if (!folder || !isDirectory(folder)) {
+        folder = await chooseSaveFolder();
+        if (!folder) folder = path.join(app.getPath('documents'), 'Eazy PDF Editor', 'Printed'); // asked again next time
+      }
+      let target;
+      try {
+        fs.mkdirSync(folder, { recursive: true });
+        target = freeName(folder, path.basename(file));
+        try { fs.renameSync(file, target); } catch (_) { fs.copyFileSync(file, target); fs.unlinkSync(file); }
+      } catch (e) {
+        dialog.showErrorBox('Eazy PDF Editor', `The printed document could not be saved in\n${folder}\n\n${e.message}\n\nIt was kept in ${PRINT_INCOMING}`);
+        target = file;
+      }
+      approveFile(target);
+      if (win && win.webContents.isLoading()) await new Promise(r => win.webContents.once('did-finish-load', () => setTimeout(r, 400)));
+      if (win) { if (win.isMinimized()) win.restore(); win.focus(); win.webContents.send('open-files', [target]); }
+      else pendingFiles.push(target);
+    }).catch(() => {});
+  }
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -138,6 +204,7 @@ if (!gotLock) {
 } else {
   app.on('second-instance', (_e, argv) => {
     const files = approveFiles(pdfArgs(argv));
+    handlePrinted(printedArgs(argv));
     if (win) {
       if (win.isMinimized()) win.restore();
       win.focus();
@@ -150,6 +217,7 @@ if (!gotLock) {
     lockDownSession();
     createWindow();
     startPrintWatcher();
+    handlePrinted(printedArgs(process.argv));
   });
 }
 
@@ -352,6 +420,8 @@ handle('open-image-dialog', async () => {
   return r.canceled ? [] : approveFiles(r.filePaths);
 });
 
+handle('printer-folder', () => (storeGet('printer') || {}).folder || '');
+handle('printer-choose-folder', async () => chooseSaveFolder('Choose the folder where printed documents are saved'));
 handle('pick-folder', async (_e, title) => {
   const r = await dialog.showOpenDialog(win, {
     title: title || 'Select Output Folder',

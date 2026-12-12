@@ -105,6 +105,24 @@ function removeRecent(p) { state.recent = state.recent.filter(x => x !== p); sav
 
 // ---------- small UI helpers ----------
 let toastTimer;
+// ---- Notes saved by this editor sit in their own PDF layer so every app shows the same design.
+// Here the editor draws its own note icons, so that layer is switched off in this app's page images.
+const EPE_NOTES_LAYER = 'Eazy PDF Editor notes';
+const epeLayerCache = new WeakMap();
+function hideEpeLayer(pdf) {
+  if (!pdf) return undefined;
+  let p = epeLayerCache.get(pdf);
+  if (!p) {
+    p = pdf.getOptionalContentConfig().then((cfg) => {
+      const groups = cfg.getGroups() || {};
+      for (const id of Object.keys(groups)) { if (groups[id] && groups[id].name === EPE_NOTES_LAYER) cfg.setVisibility(id, false); }
+      return cfg;
+    }).catch(() => pdf.getOptionalContentConfig());
+    epeLayerCache.set(pdf, p);
+  }
+  return p;
+}
+
 // ---- Status bar live messages (left side) ----
 // Priority: a short-lived action message, then the hint for the control under the mouse,
 // then the base message for the current tool or view.

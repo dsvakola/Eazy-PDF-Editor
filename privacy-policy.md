@@ -20,7 +20,7 @@ Vidyasagar Academy is committed to protecting your privacy. **Eazy PDF Editor** 
 - When you open, convert, merge, or protect files, all cryptographic operations (including password protection and permissions locking) are performed locally on your device.
 - The application only accesses files and directories that you explicitly choose through open/save dialogs or by dragging and dropping them into the application.
 
-- The **Eazy PDF Editor printer** writes each printed document to a local folder and opens it in the app. Printed files are saved in your Documents folder and are never sent anywhere.
+- The **Eazy PDF Editor printer** saves each printed document in a folder you choose on your own computer and opens it in the app. Printed files are never sent anywhere.
 
 ## 4. Third-Party Services
 Eazy PDF Editor does not integrate with any third-party analytics, advertising networks, tracking SDKs, or cloud storage providers.

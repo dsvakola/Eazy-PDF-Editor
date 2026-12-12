@@ -1,6 +1,6 @@
 [package]
 name = "eazy-print-watcher"
-version = "2.4.0"
+version = "2.5.0"
 edition = "2021"
 description = "Eazy PDF Editor printer helper: installs the Eazy PDF Editor printer and opens printed documents in the editor"
 authors = ["Vidyasagar Academy <softinquiry@vsa.edu.in>"]
@@ -19,10 +19,8 @@ windows = { version = "0.101", features = [
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
-  "Win32_System_Com",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
-  "Win32_UI_Shell",
 ] }
 
 [profile.release]

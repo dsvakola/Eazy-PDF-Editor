@@ -19,10 +19,8 @@ use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{SetFileSecurityW, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
-use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
 /// Exit codes reported to the installer.
 const OK: i32 = 0;
@@ -247,19 +245,13 @@ fn app_exe() -> Option<PathBuf> {
     Some(me.parent()?.parent()?.join("Eazy PDF Editor.exe"))
 }
 
-fn documents() -> PathBuf {
-    unsafe {
-        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT, None) {
-            let path = p.to_string().ok().map(PathBuf::from);
-            CoTaskMemFree(Some(p.0 as *const _));
-            if let Some(path) = path {
-                return path;
-            }
-        }
-    }
-    std::env::var_os("USERPROFILE")
-        .map(|u| PathBuf::from(u).join("Documents"))
+/// Printed files wait here until the editor has asked where to keep them.
+fn incoming_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
+        .join("EazyPDFEditor")
+        .join("incoming")
 }
 
 fn now() -> Stamp {
@@ -298,13 +290,12 @@ fn watch() {
         if steady < 2 {
             continue;
         }
-        let out_dir = documents().join("Eazy PDF Editor").join("Printed");
-        let target = spool::unique_target(&out_dir, now());
+        let target = spool::unique_target(&incoming_dir(), now());
         if spool::take_job(&job, &target).is_ok() {
             last = None;
             steady = 0;
             if spool::looks_like_pdf(&target) {
-                let _ = Command::new(&app).arg(&target).spawn();
+                let _ = Command::new(&app).arg("--printed").arg(&target).spawn();
             }
         }
     }

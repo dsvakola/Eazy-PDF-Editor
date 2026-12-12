@@ -25,6 +25,7 @@ function updateMenuStates() {
     'ma-open': true,
     'ma-open-converter': true,
     'ma-recent': hasRecent,
+    'ma-clear-recent': hasRecent,
     'ma-save': canSave,
     'ma-save-as': hasDoc,
     'ma-save-flat': hasDoc,
@@ -32,6 +33,7 @@ function updateMenuStates() {
     'ma-export-imgs': hasDoc,
     'ma-properties': hasDoc,
     'ma-print': hasDoc,
+    'ma-printer-folder': true,
     'ma-exit': true,
 
     // Edit
@@ -42,7 +44,7 @@ function updateMenuStates() {
     'ma-paste-sel': canPaste,
     'ma-delete-sel': hasSelObj,
     'ma-find': hasDoc,
-    'ma-find-next': hasDoc,
+    'ma-find-next': hasDoc && !!(tab.search && tab.search.total > 0),
     'ma-goto': hasDoc,
 
     // View
@@ -53,7 +55,7 @@ function updateMenuStates() {
     'ma-view-facing': hasDoc,
     'ma-tool-hand': hasDoc,
     'ma-autoscroll': hasDoc,
-    'ma-read-aloud': hasDoc,
+    'ma-read-aloud': hasDoc && !isSpeaking,
     'ma-read-stop': isSpeaking,
     'ma-fit-width': hasDoc,
     'ma-fit-page': hasDoc,
@@ -106,6 +108,7 @@ function initMenuBar() {
   const items = $$('.menu-item', menuBar);
 
   function closeAllMenus() {
+    if ($('#menu').dataset.sub === '1') { hideMenu(); $('#menu').dataset.sub = ''; }
     items.forEach(it => it.classList.remove('open'));
     activeMenu = null;
   }
@@ -156,10 +159,31 @@ function initMenuBar() {
     const f = await vra.openConverterDialog();
     if (f && f.length) addFilesToConverter(f);
   });
-  onAction('ma-recent', () => {
-    const el = $('#ma-recent');
-    showMenu(el, state.recent.map(p => ({ label: baseName(p), sub: p, action: () => openFile(p) })));
-  });
+  // Recent Files opens beside its menu item as soon as the mouse is over it (no click needed).
+  const recentEl = $('#ma-recent'), subMenu = $('#menu');
+  let subTimer = null;
+  const openRecent = () => {
+    if (!recentEl || recentEl.classList.contains('disabled')) return;
+    clearTimeout(subTimer);
+    showMenu(recentEl, state.recent.map(p => ({ label: baseName(p), sub: p, action: () => openFile(p) })));
+    const r = recentEl.getBoundingClientRect();
+    subMenu.style.left = Math.max(8, Math.min(r.right - 2, window.innerWidth - subMenu.offsetWidth - 8)) + 'px';
+    subMenu.style.top = Math.max(8, Math.min(r.top - 4, window.innerHeight - subMenu.offsetHeight - 8)) + 'px';
+    subMenu.dataset.sub = '1';
+  };
+  const closeRecentSoon = () => {
+    clearTimeout(subTimer);
+    subTimer = setTimeout(() => { if (subMenu.dataset.sub === '1') { hideMenu(); subMenu.dataset.sub = ''; } }, 250);
+  };
+  if (recentEl) {
+    recentEl.addEventListener('mouseenter', openRecent);
+    recentEl.addEventListener('mouseleave', closeRecentSoon);
+    subMenu.addEventListener('mouseenter', () => clearTimeout(subTimer));
+    subMenu.addEventListener('mouseleave', closeRecentSoon);
+  }
+  onAction('ma-recent', openRecent);
+  onAction('ma-clear-recent', () => { state.recent = []; saveRecent(); renderRecent(); toast('Recent files list cleared', 1800); });
+  onAction('ma-printer-folder', () => showPrinterFolder());
   onAction('ma-save', () => saveDocument());
   onAction('ma-save-as', () => saveDocumentAs(false));
   onAction('ma-save-flat', () => saveDocumentAs(true));

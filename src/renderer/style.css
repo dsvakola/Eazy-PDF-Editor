@@ -1273,3 +1273,5 @@ body.theme-dark .conv-info-banner {
 
 /* Creator Studio: options that do not apply while "Retain original" is on */
 .conv-row-off { opacity: .55; }
+
+.pf-path { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--chrome2); word-break: break-all; user-select: text; }

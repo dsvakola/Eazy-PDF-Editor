@@ -196,9 +196,35 @@ function showAnnotContextMenu(clientX, clientY, tab, rec, ann) {
 }
 
 function showPageContextMenu(clientX, clientY, tab, rec, vx, vy) {
+  const hasSel = !!(window.getSelection() && window.getSelection().toString().trim());
+  const place = (fn) => () => { state.ctxPlace = { tab, rec, vx, vy, t: Date.now() }; fn(); };
   showContextMenu(clientX, clientY, [
+    { label: '🏷️ Insert Stamp…', action: place(() => showStampPicker()) },
+    { label: '✒️ Insert Signature…', action: place(() => showSignatureModal()) },
+    { label: '🖼️ Insert Image…', action: place(() => insertImageTool()) },
+    { label: '✎ Add Sticky Note', action: () => addNoteAtViewport(tab, rec, vx, vy) },
+    { label: 'T Add Text Box', action: () => startInlineTextEdit(tab, rec, null, vx, vy) },
+    { sep: true },
+    { label: 'Highlight Selected Text', disabled: !hasSel, action: () => addMarkup('highlight', '#ffe14d') },
+    { label: 'Underline Selected Text', disabled: !hasSel, action: () => addMarkup('underline', '#d62828') },
+    { label: 'Strikethrough Selected Text', disabled: !hasSel, action: () => addMarkup('strike', '#d62828') },
+    { label: 'Copy Selected Text', kbd: 'Ctrl+C', disabled: !hasSel, action: () => { document.execCommand('copy'); toast('Text copied', 1200); } },
+    { sep: true },
     { label: 'Paste Here', kbd: 'Ctrl+V', disabled: !state.clipboardAnnot, action: () => pasteClipboardAnnot(tab, rec.num, vx, vy) },
+    { sep: true },
+    { label: 'Find in Document…', kbd: 'Ctrl+F', action: () => { if (typeof openSearch === 'function') openSearch(); } },
+    { label: 'Document Properties…', kbd: 'Ctrl+D', action: () => showPropertiesModal(tab) },
   ]);
+}
+
+// Right-click placement: after the stamp, signature or image is chosen it is put where the user clicked.
+function placeAtContextPoint(tool) {
+  const c = state.ctxPlace;
+  state.ctxPlace = null;
+  if (!c || Date.now() - c.t > 120000 || c.tab !== state.active || !c.rec.viewport) return false;
+  if (tool === 'stamp' && state.pendingStamp) { placeStampAtViewport(c.tab, c.rec, c.vx, c.vy, state.pendingStamp); return true; }
+  if ((tool === 'sign' || tool === 'image') && state.pendingImage) { placeImageAtViewport(c.tab, c.rec, c.vx, c.vy, state.pendingImage, tool); return true; }
+  return false;
 }
 
 function showNoteBalloon(noteEl, ann, pageNum) {
@@ -304,6 +330,7 @@ function setEditorTool(tool, silent = false) {
   }
   updateEditBar();
   updateStatusBar();
+  if (['stamp', 'sign', 'image'].includes(tool) && state.ctxPlace) setTimeout(() => placeAtContextPoint(tool), 0);
 }
 
 function getSelectedAnnotObj() {
@@ -1479,7 +1506,7 @@ async function showPageOrganizer(tab) {
         const vp = page.getViewport({ scale: 0.28 * thumbRatio, rotation: (page.rotate + item.rotDelta) % 360 });
         const c = document.createElement('canvas');
         c.width = Math.max(1, Math.floor(vp.width)); c.height = Math.max(1, Math.floor(vp.height));
-        await page.render({ canvasContext: c.getContext('2d', { alpha: false }), viewport: vp }).promise;
+        await page.render({ canvasContext: c.getContext('2d', { alpha: false }), viewport: vp, optionalContentConfigPromise: hideEpeLayer(pdfDoc) }).promise;
         item.thumb = c.toDataURL('image/jpeg', 0.8);
         return item.thumb;
       } catch (e) { return null; }
@@ -2147,7 +2174,7 @@ async function exportPagesAsImages(tab) {
           const c = document.createElement('canvas');
           c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
           const ctx = c.getContext('2d', { alpha: false });
-          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+          await page.render({ canvasContext: ctx, viewport: vp, optionalContentConfigPromise: hideEpeLayer(tab.pdf) }).promise;
           const mime = fmt === 'png' ? 'image/png' : 'image/jpeg';
           const blob = await new Promise(r => c.toBlob(r, mime, 0.92));
           const bytes = new Uint8Array(await blob.arrayBuffer());

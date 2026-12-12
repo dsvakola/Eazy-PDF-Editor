@@ -665,7 +665,7 @@ async function renderThumb(tab, el) {
     if (!canvas) return;
     canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
     canvas.style.width = THUMB_W + 'px'; canvas.style.height = Math.floor(vp.height / ratio) + 'px';
-    await page.render({ canvasContext: canvas.getContext('2d', { alpha: false }), viewport: vp }).promise;
+    await page.render({ canvasContext: canvas.getContext('2d', { alpha: false }), viewport: vp, optionalContentConfigPromise: hideEpeLayer(tab.pdf) }).promise;
   } catch (e) { /* ignore */ }
 }
 
@@ -783,7 +783,7 @@ async function printDocument() {
       const vp = page.getViewport({ scale: s, rotation: rot });
       const c = document.createElement('canvas'); c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
       const ctx = c.getContext('2d', { alpha: false });
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      await page.render({ canvasContext: ctx, viewport: vp, optionalContentConfigPromise: hideEpeLayer(tab.pdf) }).promise;
 
       for (const a of (tab.annots[i] || [])) {
         if (a.type === 'note') continue;
@@ -984,7 +984,8 @@ async function importPdfNotesForPage(tab, pageNum, page) {
   try { pdfAnnots = await page.getAnnotations(); } catch (e) { return false; }
   let added = false;
   for (const pa of pdfAnnots) {
-    if (pa.subtype !== 'Text') continue;
+    const isOurs = pa.subtype === 'Stamp' && ((pa.titleObj && pa.titleObj.str) || pa.title) === 'Eazy PDF Editor';
+    if (pa.subtype !== 'Text' && !isOurs) continue;
     const text = (pa.contentsObj?.str || pa.contents || '').trim();
     if (!text) continue;
     const x = pa.rect ? pa.rect[0] : 50;
@@ -1036,7 +1037,7 @@ async function renderRedactedPageImage(tab, pageNum) {
   const ctx = canvas.getContext('2d', { alpha: false });
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  await page.render({ canvasContext: ctx, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.ENABLE }).promise;
+  await page.render({ canvasContext: ctx, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.ENABLE, optionalContentConfigPromise: hideEpeLayer(tab.pdf) }).promise;
   ctx.fillStyle = '#000000';
   for (const a of tab.annots[pageNum] || []) {
     if (a.type !== 'redact' || !a.rect) continue;
@@ -1127,6 +1128,87 @@ async function applyTrueRedactions(tab, doc) {
   return done;
 }
 
+// A note saved by this editor: a Stamp annotation whose picture is the note's own design.
+function isEpeNote(dict) {
+  try {
+    const t = dict.get(PDFLib.PDFName.of('T'));
+    return !!t && typeof t.decodeText === 'function' && t.decodeText() === 'Eazy PDF Editor';
+  } catch (e) { return false; }
+}
+
+// The picture of a note (icon plus card), drawn the way the editor shows it, so other apps match.
+function renderNoteCard(text, pageNum) {
+  const S = 3;                                   // picture sharpness
+  const FONT = '"Segoe UI", system-ui, Arial, sans-serif';
+  const meas = document.createElement('canvas').getContext('2d');
+  const bodyFont = `12.5px ${FONT}`, headFont = `bold 11px ${FONT}`;
+  meas.font = bodyFont;
+  const maxBody = 240;
+  const lines = [];
+  for (const para of String(text || '').split(/\r?\n/)) {
+    let line = '';
+    for (const word of para.split(/(\s+)/)) {
+      if (meas.measureText(line + word).width > maxBody && line.trim()) { lines.push(line.trimEnd()); line = word.trimStart(); } else line += word;
+      while (meas.measureText(line).width > maxBody && line.length > 1) {      // very long word
+        let cut = line.length - 1; while (cut > 1 && meas.measureText(line.slice(0, cut)).width > maxBody) cut--;
+        lines.push(line.slice(0, cut)); line = line.slice(cut);
+      }
+    }
+    lines.push(line.trimEnd());
+  }
+  if (lines.length > 40) { lines.length = 40; lines[39] = lines[39].slice(0, 60) + '…'; }
+  const head = `Sticky Note · Page ${pageNum}`;
+  meas.font = headFont;
+  const textW = Math.max(meas.measureText(head).width, ...lines.map(l => { meas.font = bodyFont; return meas.measureText(l).width; }));
+  const cardW = Math.ceil(Math.max(150, textW + 24)), lineH = 17.5;
+  const cardH = Math.ceil(8 + 14 + 4 + lines.length * lineH + 8);
+  const cardX = 30, cardY = 3;
+  const W = cardX + cardW + 2, H = Math.max(24, cardY + cardH + 2);
+  const c = document.createElement('canvas'); c.width = Math.ceil(W * S); c.height = Math.ceil(H * S);
+  const g = c.getContext('2d'); g.scale(S, S);
+  const rr = (x, y, w, h, r) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); };
+  // icon
+  g.fillStyle = '#ffd23f'; g.strokeStyle = '#b38b00'; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(3.5, 1.5); g.lineTo(18.5, 1.5); g.arcTo(21.5, 1.5, 21.5, 4.5, 3); g.lineTo(21.5, 18.5); g.arcTo(21.5, 21.5, 18.5, 21.5, 3);
+  g.lineTo(1.5, 21.5); g.lineTo(1.5, 4.5); g.arcTo(1.5, 1.5, 4.5, 1.5, 3); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle = '#5a4300'; g.font = `13px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('\u270E', 11.5, 12);
+  // card with pointer
+  g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+  g.fillStyle = '#fffbeb'; g.strokeStyle = '#f59e0b'; g.lineWidth = 1;
+  rr(cardX + 0.5, cardY + 0.5, cardW, cardH, 10); g.fill(); g.stroke();
+  g.beginPath(); g.moveTo(cardX + 0.5, cardY + 9); g.lineTo(cardX - 6, cardY + 15); g.lineTo(cardX + 0.5, cardY + 21); g.closePath();
+  g.fillStyle = '#fffbeb'; g.fill(); g.strokeStyle = '#f59e0b'; g.stroke();
+  g.fillStyle = '#fffbeb'; g.fillRect(cardX - 0.5, cardY + 10, 2, 10);
+  g.fillStyle = '#b45309'; g.font = headFont; g.fillText(head, cardX + 12, cardY + 8 + 10);
+  g.fillStyle = '#451a03'; g.font = bodyFont;
+  lines.forEach((l, i) => g.fillText(l, cardX + 12, cardY + 8 + 14 + 4 + 12 + i * lineH));
+  return { dataUrl: c.toDataURL('image/png'), w: Math.ceil(W), h: Math.ceil(H) };
+}
+
+// The PDF layer that holds the editor's notes (created once per file).
+function ensureEpeLayer(doc) {
+  const { PDFName, PDFDict, PDFArray, PDFHexString } = PDFLib;
+  const cat = doc.catalog, ctx = doc.context;
+  let ocp = cat.lookupMaybe(PDFName.of('OCProperties'), PDFDict);
+  if (!ocp) { ocp = ctx.obj({ OCGs: [], D: {} }); cat.set(PDFName.of('OCProperties'), ocp); }
+  let ocgs = ocp.lookupMaybe(PDFName.of('OCGs'), PDFArray);
+  if (!ocgs) { ocgs = ctx.obj([]); ocp.set(PDFName.of('OCGs'), ocgs); }
+  for (let i = 0; i < ocgs.size(); i++) {
+    const g = ctx.lookupMaybe(ocgs.get(i), PDFDict);
+    const n = g && g.get(PDFName.of('Name'));
+    if (n && typeof n.decodeText === 'function' && n.decodeText() === EPE_NOTES_LAYER) return ocgs.get(i);
+  }
+  const ref = ctx.register(ctx.obj({ Type: 'OCG', Name: PDFHexString.fromText(EPE_NOTES_LAYER) }));
+  ocgs.push(ref);
+  let d = ocp.lookupMaybe(PDFName.of('D'), PDFDict);
+  if (!d) { d = ctx.obj({}); ocp.set(PDFName.of('D'), d); }
+  for (const key of ['ON', 'Order']) {
+    const arr = d.lookupMaybe(PDFName.of(key), PDFArray);
+    if (arr) arr.push(ref);
+  }
+  return ref;
+}
+
 async function buildAnnotatedPdf(tab, opts = {}) {
   const bytes = tab.pdfBytes || await vra.readFile(tab.path);
   const { rgb, BlendMode, PDFHexString, PDFName, PDFArray, degrees } = PDFLib;
@@ -1147,6 +1229,8 @@ async function buildAnnotatedPdf(tab, opts = {}) {
         for (let idx = annotsArr.size() - 1; idx >= 0; idx--) {
           const dict = doc.context.lookup(annotsArr.get(idx));
           if (dict && dict.get && dict.get(PDFName.of('Subtype')) === PDFName.of('Text')) {
+            annotsArr.remove(idx);
+          } else if (dict && dict.get && dict.get(PDFName.of('Subtype')) === PDFName.of('Stamp') && isEpeNote(dict)) {
             annotsArr.remove(idx);
           }
         }
@@ -1307,9 +1391,17 @@ async function buildAnnotatedPdf(tab, opts = {}) {
         }
       } else if (a.type === 'note' && !opts.flattenOnly) {
         const [x, y] = a.pt;
+        const card = renderNoteCard(a.text, +pn);
+        const png = await doc.embedPng((await dataUrlToPngBytes(card.dataUrl)).bytes);
+        const form = doc.context.register(doc.context.stream(`q ${card.w} 0 0 ${card.h} 0 0 cm /Im0 Do Q`, {
+          Type: 'XObject', Subtype: 'Form', BBox: [0, 0, card.w, card.h],
+          Resources: { XObject: { Im0: png.ref } },
+        }));
+        const ocg = ensureEpeLayer(doc);
         const dict = doc.context.obj({
-          Type: 'Annot', Subtype: 'Text', Rect: [x, y - 20, x + 20, y], Name: 'Note', F: 4,
-          C: [1, 0.82, 0.25], Contents: PDFHexString.fromText(a.text), T: PDFHexString.fromText('Eazy PDF Editor'),
+          Type: 'Annot', Subtype: 'Stamp', Rect: [x, y - card.h, x + card.w, y], F: 4,
+          Contents: PDFHexString.fromText(a.text), T: PDFHexString.fromText('Eazy PDF Editor'),
+          AP: { N: form }, OC: ocg,
         });
         page.node.addAnnot(doc.context.register(dict));
       }
@@ -1663,6 +1755,7 @@ function showSettings() {
     <div class="srow"><label for="st-view">Default page view</label><select id="st-view"><option value="continuous">Continuous scrolling</option><option value="single">Single page</option><option value="facing">Two pages facing</option></select></div>
     <div class="srow"><label>Default PDF app<small>Opens Windows settings. Choose "Eazy PDF Editor" for .pdf files.</small></label><button id="st-default">Set as default</button></div>
     <div class="srow"><label>Recent files list</label><button id="st-clear">Clear</button></div>
+    <div class="srow"><label>Printer save folder<small>Where documents printed to the Eazy PDF Editor printer are kept.</small></label><button id="st-printer">Change…</button></div>
     <div class="mbtns"><button id="st-close" class="primary">Done</button></div>`);
   setTimeout(() => {
     $('#st-theme').value = s.theme; $('#st-view').value = s.viewMode;
@@ -1673,8 +1766,30 @@ function showSettings() {
     $('#st-view').onchange = (e) => { s.viewMode = e.target.value; saveSettings(); if (state.active) setViewMode(state.active, s.viewMode); };
     $('#st-default').onclick = () => vra.openDefaultApps();
     $('#st-clear').onclick = () => { state.recent = []; saveRecent(); renderRecent(); toast('Recent files cleared', 1500); };
+    $('#st-printer').onclick = () => { closeModal(); showPrinterFolder(); };
     $('#st-close').onclick = () => closeModal();
   }, 0);
+}
+
+async function showPrinterFolder() {
+  let cur = '';
+  try { cur = await vra.printerFolder(); } catch (e) { /* none yet */ }
+  const draw = () => {
+    showModal(`<h2 id="dialog-title">Printer save folder</h2>
+      <p>Documents printed to the <strong>Eazy PDF Editor</strong> printer are saved in this folder, without asking again:</p>
+      <p class="pf-path">${cur ? esc(cur) : 'Not chosen yet. You will be asked the first time you print.'}</p>
+      <div class="mbtns"><button id="pf-change">Change folder…</button><button id="pf-close" class="primary">Close</button></div>`);
+    setTimeout(() => {
+      $('#pf-close').onclick = () => closeModal();
+      $('#pf-change').onclick = async () => {
+        closeModal();
+        const f = await vra.printerChooseFolder();
+        if (f) { cur = f; toast('Printed documents will be saved in ' + f, 3500); }
+        draw();
+      };
+    }, 0);
+  };
+  draw();
 }
 
 async function showAbout() {

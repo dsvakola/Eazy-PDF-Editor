@@ -31,7 +31,7 @@ function buildTabView(tab) {
   sc.addEventListener('contextmenu', (e) => {
     if (e.target.closest('.annot-overlay, .note')) return;
     const pageEl = e.target.closest('.page');
-    if (!pageEl || !state.clipboardAnnot) return;
+    if (!pageEl || state.presentation) return;
     const rec = tab.recs[+pageEl.dataset.page - 1];
     if (!rec || !rec.viewport) return;
     e.preventDefault();
@@ -257,7 +257,7 @@ async function renderPage(tab, rec) {
     // CSS size = whole device pixels, so the picture is never resampled by the screen (sharp at 125%...300%)
     canvas.style.width = (canvas.width / ratio) + 'px'; canvas.style.height = (canvas.height / ratio) + 'px';
     const ctx = canvas.getContext('2d', { alpha: false });
-    const task = page.render({ canvasContext: ctx, viewport, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : null });
+    const task = page.render({ canvasContext: ctx, viewport, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : null, optionalContentConfigPromise: hideEpeLayer(tab.pdf) });
     rec.task = task;
     await task.promise;
     if (myToken !== rec.token) return;               // superseded (zoomed / released meanwhile)

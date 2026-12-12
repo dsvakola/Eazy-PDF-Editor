@@ -24,5 +24,11 @@
   ${IfNot} ${isUpdated}
     ExecWait '"$INSTDIR\resources\EazyPrintWatcher.exe" --uninstall'
     DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "EazyPDFEditorPrinter"
+    SetShellVarContext current
+    RMDir /r "$LOCALAPPDATA\EazyPDFEditor"
+    MessageBox MB_YESNO|MB_ICONQUESTION "Do you also want to delete your Eazy PDF Editor user data?$\r$\n$\r$\nThis removes your settings, recent files list, saved signatures and saved notes and edits. Your PDF files and printed documents are not touched." /SD IDNO IDNO keep_user_data
+      RMDir /r "$APPDATA\Eazy PDF Editor"
+      RMDir /r "$APPDATA\eazy-pdf-editor"
+    keep_user_data:
   ${EndIf}
 !macroend

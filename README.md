@@ -32,7 +32,7 @@
 
 ### 4. 🖨️ Eazy PDF Editor Printer
 - The installer adds an **Eazy PDF Editor** printer to Windows. Print from any program (Word, Excel, a browser...) and the document opens in Eazy PDF Editor as a PDF.
-- Printed files are kept in `Documents\Eazy PDF Editor\Printed`.
+- The first time you print, you choose a folder. After that, every printed document is saved there without asking again. Change it any time from **File > Printer Save Folder…**.
 - It uses Windows' own "Microsoft Print to PDF" driver, so no extra driver is installed. The installer needs administrator rights and installs for all users. The portable version does not add the printer.
 
 ### 5. 🛡️ 100% Offline & Private
