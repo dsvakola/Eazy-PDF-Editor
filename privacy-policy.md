@@ -20,6 +20,8 @@ Vidyasagar Academy is committed to protecting your privacy. **Eazy PDF Editor** 
 - When you open, convert, merge, or protect files, all cryptographic operations (including password protection and permissions locking) are performed locally on your device.
 - The application only accesses files and directories that you explicitly choose through open/save dialogs or by dragging and dropping them into the application.
 
+- **Converting documents** to PDF happens on your computer. Word, Excel and PowerPoint files are converted by your own Microsoft Office when it is installed; other files are converted by the app itself in a hidden window that cannot load anything from the internet.
+
 - The **Eazy PDF Editor printer** saves each printed document in a folder you choose on your own computer and opens it in the app. Printed files are never sent anywhere.
 
 ## 4. Third-Party Services

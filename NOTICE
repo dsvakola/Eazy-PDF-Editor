@@ -9,7 +9,8 @@ Repository: https://github.com/dsvakola/Eazy-PDF-Editor
 Licensed under the GNU General Public License v3.0 or later (see LICENSE).
 
 This product includes third-party software:
-- Electron (MIT License)
+- Tauri, by the Tauri Programme within The Commons Conservancy (MIT License or Apache License 2.0)
+- Microsoft Edge WebView2 Runtime (installed by Windows or the installer; Microsoft licence)
 - PDF.js by Mozilla (Apache License 2.0)
 - pdf-lib and @pdf-lib/fontkit (MIT License)
 - qpdf, via @neslinesli93/qpdf-wasm (Apache License 2.0)
@@ -17,6 +18,7 @@ This product includes third-party software:
 - SheetJS xlsx (Apache License 2.0)
 - JSZip (MIT License or GPL v3)
 - markdown-it (MIT License)
-- regenerator-runtime (MIT License)
 - windows-rs crate by Microsoft (MIT License or Apache License 2.0)
+- webview2-com crate (MIT License)
+- serde and serde_json (MIT License or Apache License 2.0)
 - Noto Sans and Noto Sans Devanagari fonts (SIL Open Font License 1.1)
